@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod config;
+mod cookies;
 mod core;
 mod accent;
 mod deps;
@@ -10,6 +11,8 @@ mod jobs;
 mod lang;
 mod media;
 mod notify;
+#[cfg(windows)]
+mod render;
 mod sound;
 mod themes;
 mod ui_bridge;
@@ -49,7 +52,11 @@ fn main() {
     // esquinas redondeadas y los bordes con dientes de sierra. Si no hay GPU
     // disponible, cae solo al renderer por software. Ese fallback automatico
     // solo ocurre si NO forzamos el backend a mano.
+    // En Windows elige render.rs, que evita OpenGL donde el driver falla.
     // Para forzar software (menos memoria, sin vsync): LIQUIDCAT_SOFTWARE=1
+    #[cfg(windows)]
+    let render_state = render::select();
+    #[cfg(not(windows))]
     if std::env::var_os("SLINT_BACKEND").is_none() && std::env::var_os("LIQUIDCAT_SOFTWARE").is_some() {
         std::env::set_var("SLINT_BACKEND", "winit-software");
     }
@@ -57,6 +64,7 @@ fn main() {
     let core = core::Core::new(app.as_weak());
     core::init_models(&app);
     let first_run = core.cfg.lock().unwrap().prefs.get("dl_settings").is_none();
+    cookies::clean_leftovers();
     ui_bridge::load_initial(&core, &app);
     ui_bridge::setup(&core, &app);
     ui_bridge::startup_deps(&core, first_run);
@@ -79,6 +87,15 @@ fn main() {
                 ui_bridge::fit_window(&app);
             }
         });
+        // Con la ventana ya dibujada un rato, este modo de dibujo sirve.
+        if let Some(state) = render_state.clone() {
+            slint::Timer::single_shot(std::time::Duration::from_secs(3), move || render::confirm(&state));
+        }
     }
     app.run().expect("error en el bucle de eventos");
+    // Cerrada enseguida, pero sin fallar: que no cuente como arranque roto.
+    #[cfg(windows)]
+    if let Some(state) = render_state {
+        render::confirm(&state);
+    }
 }

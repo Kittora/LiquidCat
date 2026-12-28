@@ -1,5 +1,6 @@
 //! Trabajos: consulta de formatos, descarga + reencode, archivos locales y cola.
 //! Port de la logica de app.py (clase Api).
+use crate::cookies;
 use crate::core::{Core, Job};
 use crate::lang::{tr, trf};
 use crate::media;
@@ -104,8 +105,9 @@ pub struct FormatsResult {
 pub fn fetch_formats(core: &Core, url: &str, cookies: &str) -> Result<FormatsResult, String> {
     let lang = core.lang();
     let ytdlp = core.bins().yt_dlp.ok_or_else(|| tr(&lang, "no_ytdlp"))?;
+    let cookies = cookies::prepare(core, cookies);
     let mut c = util::cmd(&ytdlp);
-    c.args(["-J", "--no-warnings", "--no-playlist"]).args(core.cookies_args(cookies)).arg(url);
+    c.args(["-J", "--no-warnings", "--no-playlist"]).args(&cookies.args).arg(url);
     let out = run_with_timeout(c, Duration::from_secs(90)).map_err(|e| if e == "timeout" { tr(&lang, "timeout") } else { e })?;
     if !out.status {
         let err = String::from_utf8_lossy(&out.stderr).trim().chars().take(500).collect::<String>();
@@ -247,13 +249,13 @@ pub fn pick_for_quality(quality: &str, video: &[FmtInfo], audio: &[FmtInfo]) -> 
     (0, 0)
 }
 
-struct Output {
+pub struct Output {
     status: bool,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
-fn run_with_timeout(mut c: Command, limit: Duration) -> Result<Output, String> {
+pub fn run_with_timeout(mut c: Command, limit: Duration) -> Result<Output, String> {
     use std::io::Read;
     use std::process::Stdio;
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -290,8 +292,9 @@ fn run_with_timeout(mut c: Command, limit: Duration) -> Result<Output, String> {
 
 pub fn enqueue_playlist(core: &Arc<Core>, url: &str, base: &Payload) -> Result<(usize, String), String> {
     let ytdlp = core.bins().yt_dlp.ok_or_else(|| tr(&core.lang(), "no_ytdlp"))?;
+    let cookies = cookies::prepare(core, &base.cookies_browser);
     let mut c = util::cmd(&ytdlp);
-    c.args(["--flat-playlist", "-J", "--no-warnings"]).args(core.cookies_args(&base.cookies_browser)).arg(url);
+    c.args(["--flat-playlist", "-J", "--no-warnings"]).args(&cookies.args).arg(url);
     let out = run_with_timeout(c, Duration::from_secs(120))?;
     let data: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     let mut count = 0;
@@ -484,6 +487,9 @@ fn friendly_log(lang: &str, raw: &str) -> Option<String> {
     if line.starts_with("ERROR") {
         if crate::ui_bridge::is_bot_check(line) {
             return Some(format!("[!] {}", tr(lang, "bot_check")));
+        }
+        if cookies::read_error(line).is_some() {
+            return Some(format!("[!] {}", tr(lang, "cookie_unreadable")));
         }
         return Some(format!("[!] {line}"));
     }
@@ -795,7 +801,8 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
         // audio solo sin reencode, donde el corte se copia tal cual).
         let sections = if p.mode != "audio" || p.direct { download_sections(p) } else { vec![] };
         let mut ytd: Vec<String> = strs(["--retries", "15", "--fragment-retries", "15"]);
-        ytd.extend(core.cookies_args(&p.cookies_browser));
+        let cookies = cookies::prepare(core, &p.cookies_browser);
+        ytd.extend(cookies.args.iter().cloned());
         if let Some(dir) = ffmpeg.parent() {
             if !dir.as_os_str().is_empty() {
                 ytd.extend(["--ffmpeg-location".to_string(), dir.to_string_lossy().to_string()]);
@@ -1148,9 +1155,10 @@ fn handle_subtitles(core: &Core, ytdlp: &Path, ffmpeg: &Path, url: &str, p: &Pay
         return;
     }
     let sub_base = tmp.join("subs");
+    let cookies = cookies::prepare(core, &p.cookies_browser);
     let _ = util::cmd(ytdlp)
         .args(["--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "en,es", "--convert-subs", "srt"])
-        .args(core.cookies_args(&p.cookies_browser))
+        .args(&cookies.args)
         .arg("-o")
         .arg(&sub_base)
         .args(["--no-playlist", url])

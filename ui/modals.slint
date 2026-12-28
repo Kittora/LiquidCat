@@ -227,7 +227,7 @@ export component AllModals inherits Rectangle {
                             horizontal-stretch: 1;
                             max-width: 240px;
                             h: Theme.control-h;
-                            options: [T.adv-cookies-none, "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi"];
+                            options: [T.adv-cookies-none, "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi", T.adv-cookies-file];
                             current <=> S.pref-cookies-idx;
                             selected(i) => { S.cookies-idx = i; S.prefs-changed(); S.test-cookies(); }
                         }

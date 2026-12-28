@@ -6,7 +6,7 @@
 
 const NVIDIA: u32 = 0x10DE;
 const AMD: [u32; 2] = [0x1002, 0x1022];
-const INTEL: u32 = 0x8086;
+pub const INTEL: u32 = 0x8086;
 
 /// "nvidia", "amd", "intel" o "cpu" ("apple" en macOS). Con varias GPU (p. ej.
 /// un portatil con Intel integrada y NVIDIA dedicada) gana la dedicada:
@@ -54,6 +54,31 @@ fn primary_vendors() -> Vec<u32> {
         }
     }
     out
+}
+
+/// GPU que mueve la pantalla principal. En un portatil hibrido no es la
+/// dedicada, sino la que tiene conectado el monitor.
+#[cfg(windows)]
+#[derive(Default)]
+pub struct Display {
+    pub vendor: u32,
+    pub device: u32,
+    /// Version del driver.
+    pub driver: i64,
+}
+
+#[cfg(windows)]
+pub fn primary_display() -> Display {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1};
+    unsafe {
+        // DXGI pone primero el adaptador del escritorio principal.
+        let Ok(adapter) = CreateDXGIFactory1::<IDXGIFactory1>().and_then(|f| f.EnumAdapters1(0)) else {
+            return Display::default();
+        };
+        let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or(0);
+        adapter.GetDesc1().map(|d| Display { vendor: d.VendorId, device: d.DeviceId, driver }).unwrap_or_default()
+    }
 }
 
 /// Respaldo para cuando DXGI solo ve el adaptador basico (Escritorio remoto,

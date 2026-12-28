@@ -50,7 +50,7 @@ It is written in **Rust** with a **Slint** interface drawn on the GPU by Skia: a
 - Batch import: paste many links at once or load them from a `.txt`
 - Choose format, resolution and quality, with the best option highlighted
 - Include subtitles, thumbnails and metadata
-- Use browser cookies for content that needs a sign-in
+- Use cookies from Firefox or a `cookies.txt` file for content that needs a sign-in (on Windows, Chrome and other Chromium browsers encrypt theirs)
 
 </td>
 <td width="50%" valign="top">

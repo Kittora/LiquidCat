@@ -230,17 +230,6 @@ impl Core {
         b.ffprobe = self.resolve("ffprobe");
     }
 
-    /// `browser` es lo elegido en la interfaz y manda siempre: vacio significa
-    /// "Ninguna", no "usar el de Ajustes" (si no, elegir Ninguna no tenia efecto).
-    pub fn cookies_args(&self, browser: &str) -> Vec<String> {
-        let b = browser.trim();
-        if ["chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium"].contains(&b) {
-            vec!["--cookies-from-browser".into(), b.to_string()]
-        } else {
-            vec![]
-        }
-    }
-
     // ------------------------------------------------------------ historial
     pub fn add_history(&self, path: &std::path::Path, kind: &str, duration: Option<f64>) {
         let meta = self.meta.lock().unwrap().clone();

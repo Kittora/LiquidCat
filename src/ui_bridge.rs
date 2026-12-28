@@ -3,7 +3,7 @@ use crate::config::{s_bool, s_str};
 use crate::core::{push_log, show_toast, Core};
 use crate::jobs::{self, LocalPayload, Payload};
 use crate::lang::{ui, uif};
-use crate::{i18n_data, themes, util, App, DepInfo, HItem, S};
+use crate::{cookies, i18n_data, themes, util, App, DepInfo, HItem, S};
 use serde_json::{json, Value};
 use slint::winit_030::{winit, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
@@ -24,7 +24,7 @@ const VENDORS: &[&str] = &["apple", "cpu"];
 const CODECS: [&str; 4] = ["h264", "hevc", "av1", "vp9"];
 const ACODECS: [&str; 6] = ["mp3", "aac", "opus", "ogg", "flac", "wav"];
 const BITRATES: [&str; 6] = ["", "320", "256", "192", "128", "96"];
-const COOKIES: [&str; 7] = ["", "chrome", "edge", "firefox", "brave", "opera", "vivaldi"];
+const COOKIES: [&str; 8] = ["", "chrome", "edge", "firefox", "brave", "opera", "vivaldi", cookies::FILE];
 const LOCAL_MODES: [&str; 3] = ["video", "audio", "gif"];
 
 thread_local! {
@@ -594,7 +594,13 @@ fn fetch(core: &Arc<Core>, app: &App) {
                     push_log(a, &format!("[ERROR] {e}"));
                     // El bloqueo de YouTube trae un mensaje largo en ingles: se
                     // explica en el idioma de la app que hacer.
-                    let msg = if is_bot_check(&e) { ui(&lang, "err_bot") } else { e.chars().take(300).collect::<String>() };
+                    let msg = if is_bot_check(&e) {
+                        ui(&lang, "err_bot")
+                    } else if cookies::read_error(&e).is_some() {
+                        crate::lang::tr(&lang, "cookie_unreadable")
+                    } else {
+                        e.chars().take(300).collect::<String>()
+                    };
                     dialog(a, 3, &ui(&lang, "p_error_formats"), &msg, "");
                 });
             }
@@ -870,32 +876,82 @@ fn dep_action(core: &Arc<Core>, app: &App, key: &str, action: &str) {
 // ====================================================================
 //  Cookies
 // ====================================================================
-fn cookies_available(browser: &str) -> bool {
-    #[cfg(windows)]
-    {
-        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-        let roaming = std::env::var("APPDATA").unwrap_or_default();
-        let chromium = |rel: &str| {
-            let base = std::path::Path::new(&local).join(rel).join("User Data").join("Default");
-            base.join("Network").join("Cookies").exists() || base.join("Cookies").exists()
-        };
-        match browser {
-            "chrome" => chromium("Google\\Chrome"),
-            "edge" => chromium("Microsoft\\Edge"),
-            "brave" => chromium("BraveSoftware\\Brave-Browser"),
-            "vivaldi" => chromium("Vivaldi"),
-            "opera" => std::path::Path::new(&roaming).join("Opera Software\\Opera Stable\\Network\\Cookies").exists(),
-            "firefox" => std::fs::read_dir(std::path::Path::new(&roaming).join("Mozilla\\Firefox\\Profiles"))
-                .map(|d| d.filter_map(Result::ok).any(|e| e.path().join("cookies.sqlite").exists()))
-                .unwrap_or(false),
-            _ => true,
+/// Comprueba la opcion recien elegida leyendo las cookies de verdad. Si no se
+/// pueden usar, vuelve a "Ninguna": dejarla puesta haria fallar cada descarga.
+fn test_cookies(core: &Arc<Core>, app: &App) {
+    let lang = core.lang();
+    let i = app.global::<S>().get_cookies_idx();
+    let choice = pick(&COOKIES, i);
+    if choice.is_empty() {
+        return;
+    }
+    if choice == cookies::FILE {
+        pick_cookies_file(core, app);
+        return;
+    }
+    let name = ["", "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi"][i as usize];
+    core.toast(&crate::lang::trf(&lang, "cookie_checking", &[("b", name)]), 0);
+    let core = core.clone();
+    std::thread::spawn(move || {
+        let r = cookies::check_browser(&core, choice);
+        let c = core.clone();
+        core.ui(move |a| {
+            // Se eligio otra cosa mientras tanto.
+            if a.global::<S>().get_cookies_idx() != i {
+                return;
+            }
+            use cookies::BrowserError as E;
+            let msg = |k: &str, n: usize| crate::lang::trf(&lang, k, &[("b", name), ("n", &n.to_string())]);
+            match r {
+                Ok(n) => dialog(a, 2, &ui(&lang, "cookie_title_ok"), &msg("cookie_ok", n), ""),
+                Err(e) => {
+                    reset_cookies(&c, a, i);
+                    let text = match e {
+                        E::Encrypted => msg("cookie_encrypted", 0),
+                        E::Busy => msg("cookie_busy", 0),
+                        E::Missing => msg("cookie_err", 0),
+                        E::NoYtdlp => crate::lang::tr(&lang, "no_ytdlp"),
+                    };
+                    dialog(a, 3, &ui(&lang, "cookie_title_err"), &text, "");
+                }
+            }
+        });
+    });
+}
+
+fn pick_cookies_file(core: &Arc<Core>, app: &App) {
+    let lang = core.lang();
+    let i = app.global::<S>().get_cookies_idx();
+    let saved = core.cfg.lock().unwrap().pref_str("cookies_file");
+    let Some(f) = rfd::FileDialog::new().add_filter("cookies.txt", &["txt"]).pick_file() else {
+        // Cancelado: sigue el archivo de antes, si lo habia.
+        if saved.is_empty() {
+            reset_cookies(core, app, i);
         }
+        return;
+    };
+    let (kind, title, msg) = match cookies::read_file(&f) {
+        Ok((_, n)) => {
+            core.cfg.lock().unwrap().set_pref("cookies_file", json!(f.to_string_lossy()));
+            save_prefs(core, app);
+            (2, "cookie_title_ok", crate::lang::trf(&lang, "cookie_file_ok", &[("n", &n.to_string())]))
+        }
+        Err(e) => {
+            reset_cookies(core, app, i);
+            let k = if e == cookies::FileError::Json { "cookie_file_json" } else { "cookie_file_bad" };
+            (3, "cookie_title_err", crate::lang::tr(&lang, k))
+        }
+    };
+    dialog(app, kind, &ui(&lang, title), &msg, "");
+}
+
+fn reset_cookies(core: &Core, app: &App, from: i32) {
+    let s = app.global::<S>();
+    s.set_cookies_idx(0);
+    if s.get_pref_cookies_idx() == from {
+        s.set_pref_cookies_idx(0);
     }
-    #[cfg(not(windows))]
-    {
-        let _ = browser;
-        true
-    }
+    save_prefs(core, app);
 }
 
 // ====================================================================
@@ -1243,18 +1299,7 @@ pub fn setup(core: &Arc<Core>, app: &App) {
         refresh_deps(&c);
     });
     cb!(on_prefs_changed, |a, c| { save_prefs(&c, &a); });
-    cb!(on_test_cookies, |a, c| {
-        let lang = c.lang();
-        let i = a.global::<S>().get_cookies_idx();
-        if i <= 0 { return; }
-        let b = pick(&COOKIES, i);
-        let name = ["", "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi"][i as usize];
-        if cookies_available(b) {
-            dialog(&a, 2, &ui(&lang, "cookie_title_ok"), &crate::lang::trf(&lang, "cookie_ok", &[("b", name)]), "");
-        } else {
-            dialog(&a, 3, &ui(&lang, "cookie_title_err"), &crate::lang::trf(&lang, "cookie_err", &[("b", name)]), "");
-        }
-    });
+    cb!(on_test_cookies, |a, c| { test_cookies(&c, &a); });
     cb!(on_dep_action, |a, c, key: SharedString, action: SharedString| { dep_action(&c, &a, &key, &action); });
     cb!(on_redownload_deps, |a, c| {
         a.global::<S>().set_dep_show(false);

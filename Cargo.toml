@@ -58,6 +58,21 @@ codegen-units = 4
 panic = "abort"
 strip = true
 
+# Para probar cambios: cargo build --profile fast (queda en target/fast).
+# Sin optimizar nuestro codigo y recompilando solo lo que cambio. Las
+# dependencias si se optimizan (una sola vez) para que la app vaya fluida.
+# Las versiones que se publican siguen siendo --release.
+[profile.fast]
+inherits = "release"
+opt-level = 0
+lto = "off"
+codegen-units = 256
+incremental = true
+strip = "none"
+
+[profile.fast.package."*"]
+opt-level = 2
+
 [profile.dev]
 debug = false
 opt-level = 0
