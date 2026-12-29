@@ -145,19 +145,32 @@ export component Glass inherits Rectangle {
     in property <image> source: Pal.glass;
     property <length> m: 14px;
     property <int> c: (root.source.width - 4) / 2;
-    property <length> cl: root.c * 1px / Pal.glass-scale;
+    // Todo en pixeles fisicos enteros: con una escala como 125 % las piezas se
+    // redondeaban cada una por su lado, se pisaban un pixel y salia una raya.
+    property <length> px: 1px / Pal.glass-scale;
+    property <length> ox: root.absolute-position.x;
+    property <length> oy: root.absolute-position.y;
+    property <int> l: Math.round((root.ox - root.m) / root.px);
+    property <int> t: Math.round((root.oy - root.m) / root.px);
+    property <int> r: Math.round((root.ox + root.width + root.m) / root.px);
+    property <int> b: Math.round((root.oy + root.height + root.m) / root.px);
+    // En las pildoras no cabe la esquina entera: se recorta por el centro.
+    property <int> cl: Math.min(root.c, Math.floor((root.r - root.l) / 2));
+    property <int> cr: Math.min(root.c, root.r - root.l - root.cl);
+    property <int> ct: Math.min(root.c, Math.floor((root.b - root.t) / 2));
+    property <int> cb: Math.min(root.c, root.b - root.t - root.ct);
     // Sin `if` en cada pieza: Slint copia el componente en cada uso y las
     // piezas condicionales multiplicaban por diez el tiempo de compilar.
     visible: !Pal.brutal;
-    Image { x: -root.m; y: -root.m; width: root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: 0; source-clip-y: 0; source-clip-width: root.c; source-clip-height: root.c; }
-    Image { x: root.cl - root.m; y: -root.m; width: root.width + 2 * root.m - 2 * root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 1; source-clip-y: 0; source-clip-width: 2; source-clip-height: root.c; }
-    Image { x: root.width + root.m - root.cl; y: -root.m; width: root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 4; source-clip-y: 0; source-clip-width: root.c; source-clip-height: root.c; }
-    Image { x: -root.m; y: root.cl - root.m; width: root.cl; height: root.height + 2 * root.m - 2 * root.cl; source: root.source; image-fit: fill; source-clip-x: 0; source-clip-y: root.c + 1; source-clip-width: root.c; source-clip-height: 2; }
-    Image { x: root.width + root.m - root.cl; y: root.cl - root.m; width: root.cl; height: root.height + 2 * root.m - 2 * root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 4; source-clip-y: root.c + 1; source-clip-width: root.c; source-clip-height: 2; }
-    Image { x: -root.m; y: root.height + root.m - root.cl; width: root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: 0; source-clip-y: root.c + 4; source-clip-width: root.c; source-clip-height: root.c; }
-    Image { x: root.cl - root.m; y: root.height + root.m - root.cl; width: root.width + 2 * root.m - 2 * root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 1; source-clip-y: root.c + 4; source-clip-width: 2; source-clip-height: root.c; }
-    Image { x: root.width + root.m - root.cl; y: root.height + root.m - root.cl; width: root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 4; source-clip-y: root.c + 4; source-clip-width: root.c; source-clip-height: root.c; }
-    Image { x: root.cl - root.m; y: root.cl - root.m; width: root.width + 2 * root.m - 2 * root.cl; height: root.height + 2 * root.m - 2 * root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 1; source-clip-y: root.c + 1; source-clip-width: 2; source-clip-height: 2; }
+    Image { x: (root.l) * root.px - root.ox; y: (root.t) * root.px - root.oy; width: (root.cl) * root.px; height: (root.ct) * root.px; source: root.source; image-fit: fill; source-clip-x: 0; source-clip-y: 0; source-clip-width: root.cl; source-clip-height: root.ct; }
+    Image { x: (root.l + root.cl) * root.px - root.ox; y: (root.t) * root.px - root.oy; width: (root.r - root.l - root.cl - root.cr) * root.px; height: (root.ct) * root.px; source: root.source; image-fit: fill; source-clip-x: root.c + 1; source-clip-y: 0; source-clip-width: 2; source-clip-height: root.ct; }
+    Image { x: (root.r - root.cr) * root.px - root.ox; y: (root.t) * root.px - root.oy; width: (root.cr) * root.px; height: (root.ct) * root.px; source: root.source; image-fit: fill; source-clip-x: 2 * root.c + 4 - root.cr; source-clip-y: 0; source-clip-width: root.cr; source-clip-height: root.ct; }
+    Image { x: (root.l) * root.px - root.ox; y: (root.t + root.ct) * root.px - root.oy; width: (root.cl) * root.px; height: (root.b - root.t - root.ct - root.cb) * root.px; source: root.source; image-fit: fill; source-clip-x: 0; source-clip-y: root.c + 1; source-clip-width: root.cl; source-clip-height: 2; }
+    Image { x: (root.l + root.cl) * root.px - root.ox; y: (root.t + root.ct) * root.px - root.oy; width: (root.r - root.l - root.cl - root.cr) * root.px; height: (root.b - root.t - root.ct - root.cb) * root.px; source: root.source; image-fit: fill; source-clip-x: root.c + 1; source-clip-y: root.c + 1; source-clip-width: 2; source-clip-height: 2; }
+    Image { x: (root.r - root.cr) * root.px - root.ox; y: (root.t + root.ct) * root.px - root.oy; width: (root.cr) * root.px; height: (root.b - root.t - root.ct - root.cb) * root.px; source: root.source; image-fit: fill; source-clip-x: 2 * root.c + 4 - root.cr; source-clip-y: root.c + 1; source-clip-width: root.cr; source-clip-height: 2; }
+    Image { x: (root.l) * root.px - root.ox; y: (root.b - root.cb) * root.px - root.oy; width: (root.cl) * root.px; height: (root.cb) * root.px; source: root.source; image-fit: fill; source-clip-x: 0; source-clip-y: 2 * root.c + 4 - root.cb; source-clip-width: root.cl; source-clip-height: root.cb; }
+    Image { x: (root.l + root.cl) * root.px - root.ox; y: (root.b - root.cb) * root.px - root.oy; width: (root.r - root.l - root.cl - root.cr) * root.px; height: (root.cb) * root.px; source: root.source; image-fit: fill; source-clip-x: root.c + 1; source-clip-y: 2 * root.c + 4 - root.cb; source-clip-width: 2; source-clip-height: root.cb; }
+    Image { x: (root.r - root.cr) * root.px - root.ox; y: (root.b - root.cb) * root.px - root.oy; width: (root.cr) * root.px; height: (root.cb) * root.px; source: root.source; image-fit: fill; source-clip-x: 2 * root.c + 4 - root.cr; source-clip-y: 2 * root.c + 4 - root.cb; source-clip-width: root.cr; source-clip-height: root.cb; }
 }
 
 export component Panel inherits Rectangle {

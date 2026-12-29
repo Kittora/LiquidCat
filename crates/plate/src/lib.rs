@@ -309,6 +309,12 @@ impl Canvas {
         }
     }
 
+    /// Caben placas de `w` x `h` px con esta escala.
+    pub fn fits(&self, w: f32, h: f32, scale: f32) -> bool {
+        let pad = 2 * (MARGIN * scale).round() as usize;
+        w.round() as usize + pad <= self.cw && h.round() as usize + pad <= self.ch
+    }
+
     fn px(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.bits, self.cw * self.ch * 4) }
     }
@@ -339,7 +345,8 @@ impl Canvas {
     fn paint(&mut self, desk: &Desk, look: &Look, r: Rect, open: f32, layers: &[Layer]) {
         let s = look.scale;
         let pad = (MARGIN * s).round() as usize;
-        let (iw, ih) = (r.w.round() as usize, r.h.round() as usize);
+        // Nunca mas grande que el lienzo, pase lo que pase con las medidas.
+        let (iw, ih) = ((r.w.round() as usize).min(self.cw.saturating_sub(2 * pad)), (r.h.round() as usize).min(self.ch.saturating_sub(2 * pad)));
         let (w, h) = ((iw + 2 * pad).min(self.cw), (ih + 2 * pad).min(self.ch));
         let (ox, oy) = (r.x.round() as i32, r.y.round() as i32);
         let (hx, hy) = (iw as f32 / 2.0, ih as f32 / 2.0);

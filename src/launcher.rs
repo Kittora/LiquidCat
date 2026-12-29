@@ -290,7 +290,14 @@ mod bar {
     pub fn open(app: &App) -> bool {
         let (Some(main), Some((pos, size))) = (hwnd(app), full_rect(app)) else { return false };
         let k = app.window().scale_factor();
-        let Some((desk, canvas, plate)) = ENTRANCE.with(|e| e.borrow_mut().take()).and_then(Entrance::finish) else {
+        // La entrada se dibujo con la escala del monitor; si la ventana usa
+        // otra, su lienzo no sirve.
+        let room = (app.get_bar_w() * k + 4.0, app.get_card_h() * k + 4.0);
+        let ready = ENTRANCE.with(|e| e.borrow_mut().take()).and_then(Entrance::finish).and_then(|(desk, canvas, plate)| {
+            let canvas = if canvas.fits(room.0, room.1, k) { canvas } else { Canvas::new(room.0, room.1, k)? };
+            Some((desk, canvas, plate))
+        });
+        let Some((desk, canvas, plate)) = ready else {
             // Sin escritorio que mostrar no hay cristal: ventana completa.
             app.global::<S>().set_launch(2);
             open_full(app);
