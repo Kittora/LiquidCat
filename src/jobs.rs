@@ -1669,4 +1669,29 @@ mod tests {
             assert_eq!((r[0].0.as_str(), r[0].2.as_str()), want);
         }
     }
+
+    /// Con internet y varios GB libres: 4K que el sitio no da en H.264, entero.
+    /// LC_VENDOR elige el acelerador (nvidia si no se dice).
+    #[test]
+    #[ignore]
+    fn long_4k_to_h264() {
+        let lab = Lab::new();
+        let url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ";
+        let r = fetch_formats(&lab.core, url, "", None).unwrap();
+        let vendor = std::env::var("LC_VENDOR").unwrap_or("nvidia".into());
+        let p = Payload { meta_url: r.webpage_url, meta_title: "x".into(), info: r.info, quality: "2160".into(), cq: 23, vendor, ..lab.payload(url) };
+        let t = Instant::now();
+        download_worker(&lab.core, &p);
+        println!("{:.0}s {}", t.elapsed().as_secs_f32(), lab.core.last_log.lock().unwrap());
+        let files = lab.files();
+        assert_eq!(files.len(), 1);
+        let bins = lab.core.bins();
+        let o = util::cmd(bins.ffprobe.unwrap()).args(["-v", "error", "-show_entries", "stream=codec_name,profile,level,pix_fmt,width,height,avg_frame_rate,duration,channels:stream_tags=encoder:format=duration,size", "-of", "default=nk=0"]).arg(&files[0]).output().unwrap();
+        println!("{}", String::from_utf8_lossy(&o.stdout));
+        // se decodifica entero: ni cortes ni cuadros rotos
+        let o = util::cmd(bins.ffmpeg.unwrap()).args(["-v", "error", "-hwaccel", "auto", "-i"]).arg(&files[0]).args(["-f", "null", "-"]).output().unwrap();
+        println!("errores al reproducir: {:?}", String::from_utf8_lossy(&o.stderr));
+        let s = media::probe_streams(&lab.core.bins().ffprobe.unwrap(), &files[0]);
+        assert_eq!((s.video.as_str(), s.short, s.audio.as_str()), ("h264", 2160, "aac"));
+    }
 }
