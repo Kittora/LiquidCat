@@ -3,7 +3,7 @@ use crate::config::{s_bool, s_str};
 use crate::core::{push_log, show_toast, Core};
 use crate::jobs::{self, LocalPayload, Payload};
 use crate::lang::{ui, uif};
-use crate::{cookies, i18n_data, themes, util, App, DepInfo, HItem, S};
+use crate::{cookies, i18n_data, themes, util, App, DepInfo, HItem, QRow, S};
 use serde_json::{json, Value};
 use slint::winit_030::{winit, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
@@ -151,6 +151,8 @@ fn save_prefs(core: &Core, app: &App) {
     cfg.set_pref("auto_update_deps", json!(s.get_pref_autoupd()));
     cfg.set_pref("remember_settings", json!(s.get_pref_remember()));
     cfg.set_pref("cookies_browser", json!(pick(&COOKIES, s.get_pref_cookies_idx())));
+    cfg.set_pref("launcher", json!(s.get_pref_launcher()));
+    cfg.set_pref("tint", json!(s.get_pref_tint()));
     cfg.set_pref("theme", json!(s.get_theme().to_string()));
     cfg.set_pref("system_accent", json!(s.get_pref_sysaccent()));
     cfg.set_pref("lang", json!(core.lang()));
@@ -210,6 +212,13 @@ pub fn load_initial(core: &Arc<Core>, app: &App) {
         s.set_pref_open(cfg.pref_bool("open_when_done", false));
         s.set_pref_autoupd(cfg.pref_bool("auto_update_deps", true));
         s.set_pref_remember(remember);
+        s.set_pref_tint(cfg.pref_bool("tint", true));
+        let bar = cfg.pref_bool("launcher", true);
+        s.set_pref_launcher(bar);
+        s.set_can_launch(crate::launcher::SUPPORTED);
+        if !bar {
+            s.set_launch(2);
+        }
         let ck = cfg.pref_str("cookies_browser");
         s.set_pref_cookies_idx(idx_of(&COOKIES, &ck));
         s.set_cookies_idx(idx_of(&COOKIES, &ck));
@@ -314,48 +323,6 @@ pub fn check_update(core: &Arc<Core>) {
     });
 }
 
-/// Ajusta el alto de la ventana a lo que necesita el contenido (sin scroll),
-/// sin pasarse del alto de la pantalla. No toca una ventana maximizada.
-pub fn fit_window(app: &App) {
-    if app.window().is_maximized() {
-        return;
-    }
-    let scale = app.window().scale_factor();
-    let want = app.get_fit_height().ceil();
-    // Alto util de la pantalla (deja sitio a la barra de tareas) y posicion.
-    let screen = with_win(app, |w| {
-        w.current_monitor().map(|m| {
-            let p = m.position();
-            let s = m.size();
-            (p.y as f32 / scale, s.height as f32 / scale)
-        })
-    })
-    .flatten();
-    let max_h = screen.map(|(_, h)| h * 0.92).unwrap_or(want);
-    let h = want.min(max_h).max(560.0);
-    let w = app.window().size().to_logical(scale).width;
-    app.window().set_size(slint::LogicalSize::new(w, h));
-    // Si al crecer se sale por abajo, se sube lo justo.
-    if let Some((top, screen_h)) = screen {
-        let pos = app.window().position().to_logical(scale);
-        let bottom_limit = top + screen_h * 0.96;
-        if pos.y + h > bottom_limit {
-            let y = (bottom_limit - h).max(top);
-            app.window().set_position(slint::LogicalPosition::new(pos.x, y));
-        }
-    }
-}
-
-/// `fit_window` cuando el layout ya se recalculo (tras mostrar u ocultar algo).
-pub fn fit_window_soon(app: &App) {
-    let weak = app.as_weak();
-    slint::Timer::single_shot(Duration::from_millis(60), move || {
-        if let Some(a) = weak.upgrade() {
-            fit_window(&a);
-        }
-    });
-}
-
 pub fn update_space_hint(core: &Core, app: &App) {
     let s = app.global::<S>();
     let lang = core.lang();
@@ -436,16 +403,30 @@ pub fn refresh_history(app: &App) {
     });
 }
 
-fn buf_to_image(px: &[u8], w: u32, h: u32) -> Image {
+pub fn buf_to_image(px: &[u8], w: u32, h: u32) -> Image {
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
     buf.make_mut_bytes().copy_from_slice(px);
     Image::from_rgba8(buf)
 }
 
+type Pixels = (Vec<u8>, u32, u32);
+
+/// Descarga una imagen.
+fn load_image(url: &str) -> Option<image::DynamicImage> {
+    image::load_from_memory(&crate::deps::fetch_bytes(url, 6_000_000)?).ok()
+}
+
+/// Fondo de la ventana: la miniatura muy reducida y difuminada. Se calcula una
+/// vez por video; al estirarla, la GPU la termina de suavizar.
+fn backdrop(img: &image::DynamicImage) -> Pixels {
+    let small = img.resize_to_fill(96, 64, image::imageops::FilterType::Triangle).to_rgba8();
+    let soft = image::imageops::blur(&small, 7.0);
+    (soft.into_raw(), 96, 64)
+}
+
 /// Descarga y reduce una imagen: (RGBA, ancho, alto).
-fn load_thumb(url: &str, w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let bytes = crate::deps::fetch_bytes(url, 6_000_000)?;
-    let img = image::load_from_memory(&bytes).ok()?;
+fn load_thumb(url: &str, w: u32, h: u32) -> Option<Pixels> {
+    let img = load_image(url)?;
     let img = img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8();
     Some((img.into_raw(), w, h))
 }
@@ -473,6 +454,10 @@ fn set_url(core: &Arc<Core>, app: &App, url: &str, auto_fetch: bool) {
 fn on_url_edited(core: &Arc<Core>, app: &App, url: &str, auto_fetch: bool) {
     let s = app.global::<S>();
     s.set_is_playlist(url.contains("list="));
+    // El recorte era del video anterior.
+    s.set_trim_start(ss(""));
+    s.set_trim_end(ss(""));
+    s.invoke_trim_edited();
     // Al cambiar de URL no deben reutilizarse los formatos ni los metadatos
     // del video anterior.
     {
@@ -548,7 +533,18 @@ fn fetch(core: &Arc<Core>, app: &App) {
                 if no_a { aopts.push(ui(&lang, "best_format")); }
                 let n = res.video.len() + res.audio.len();
                 let found = uif(&lang, "log_found", &[("t", &res.title), ("n", &n.to_string())]);
-                let thumb = (!res.thumbnail.is_empty()).then(|| load_thumb(&res.thumbnail, 440, 248)).flatten();
+                let img = (!res.thumbnail.is_empty()).then(|| load_image(&res.thumbnail)).flatten();
+                let fit = |w: u32, h: u32| img.as_ref().map(|i| (i.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8().into_raw(), w, h));
+                let thumb = fit(440, 248);
+                let bg = img.as_ref().map(backdrop);
+                // La lista y el historial usan la misma miniatura pequena.
+                if let Some(t) = fit(160, 90) {
+                    core.thumb_cache.lock().unwrap().insert(res.thumbnail.clone(), t);
+                }
+                let rows = quality_rows(&res.video_info, &res.audio_info);
+                let by = [res.uploader.clone(), if res.duration > 0.0 { util::fmt_duration(res.duration) } else { String::new() }];
+                let by = by.iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+                let duration = res.duration;
                 core.ui(move |a| {
                     let s = a.global::<S>();
                     s.set_fetching(false);
@@ -576,8 +572,17 @@ fn fetch(core: &Arc<Core>, app: &App) {
                         Some((px, w, h)) => { s.set_pv_thumb(buf_to_image(&px, w, h)); s.set_pv_has_thumb(true); }
                         None => s.set_pv_has_thumb(false),
                     }
+                    match bg {
+                        Some((px, w, h)) => { s.set_bg_image(buf_to_image(&px, w, h)); s.set_bg_on(true); }
+                        None => s.set_bg_on(false),
+                    }
+                    s.set_pv_by(ss(&by));
+                    s.set_pv_duration(duration as f32);
+                    s.invoke_trim_edited();
+                    let cur = s.get_quality_idx();
+                    s.set_quick_size(rows.iter().find(|r| r.idx == cur).map(|r| r.size.clone()).unwrap_or_default());
+                    s.set_qrows(ModelRc::new(VecModel::from(rows)));
                     s.set_has_preview(true);
-                    fit_window_soon(a);
                     push_log(a, &found);
                     if no_v { push_log(a, &ui(&lang, "log_no_video")); }
                     if no_a { push_log(a, &ui(&lang, "log_no_audio")); }
@@ -653,6 +658,40 @@ fn build_payload(core: &Core, app: &App) -> Payload {
     }
 }
 
+/// Filas de la tarjeta Descargar: una por resolucion que tenga el video.
+fn quality_rows(video: &[jobs::FmtInfo], audio: &[jobs::FmtInfo]) -> Vec<QRow> {
+    let size = |n: f64| if n > 0.0 { util::human_size(n as u64) } else { String::new() };
+    let top = video.iter().map(|f| f.height).max().unwrap_or(0);
+    let sound = audio.first().map(|a| a.size).unwrap_or(0.0);
+    let mut out = Vec::new();
+    for (idx, q) in QUALITIES.iter().enumerate() {
+        let Ok(h) = q.parse::<i64>() else { continue };
+        // Sin datos de altura se ofrecen todas; con ellos, solo las que hay.
+        // La primera que ya cubre el maximo se queda (un 1080p en vertical, etc.).
+        if top > 0 && !video.iter().any(|f| f.height <= h && f.height * 4 > h * 3) {
+            continue;
+        }
+        let (v, _) = jobs::pick_for_quality(q, video, audio);
+        let Some(f) = video.get(v) else { continue };
+        let mut d = Vec::new();
+        if f.fps > 0 { d.push(format!("{} fps", f.fps)); }
+        d.push(jobs::codec_name(&f.codec));
+        let total = if f.size > 0.0 { f.size + sound } else { 0.0 };
+        out.push(QRow { idx: idx as i32, detail: ss(&d.join(", ")), size: ss(&size(total)) });
+    }
+    if let Some(a) = audio.first() {
+        out.push(QRow { idx: -1, detail: ss(&jobs::codec_name(&a.codec)), size: ss(&size(a.size)) });
+    }
+    out
+}
+
+/// "1:30" -> segundos, dentro del video.
+fn trim_pos(t: &str, fallback: f32, max: f32) -> f32 {
+    let t = t.trim();
+    if t.is_empty() { return fallback; }
+    jobs::parse_secs(t).map(|v| (v as f32).min(max)).unwrap_or(fallback)
+}
+
 /// Marca y selecciona en las listas de formatos lo que corresponde a la
 /// calidad rapida (p. ej. con "H.264 + AAC" se eligen las pistas avc1/mp4a),
 /// para que lo que se ve coincida con lo que se va a descargar.
@@ -722,6 +761,19 @@ fn detect_gpu() -> String {
 }
 
 /// Primer arranque: detecta y, si falta algo, lo descarga mostrando el modal.
+/// LIQUIDCAT_URL abre la app con un enlace ya puesto (solo para desarrollo).
+pub fn dev_url(app: &App) {
+    if let Ok(u) = std::env::var("LIQUIDCAT_URL") {
+        if std::path::Path::new(&u).is_file() {
+            LOCAL_FILES.with(|f| f.borrow_mut().push(u.clone()));
+            show_local(app, &[u]);
+            app.global::<S>().set_tab(1);
+            return;
+        }
+        app.global::<S>().set_url(ss(&u));
+    }
+}
+
 pub fn startup_deps(core: &Arc<Core>, first_run_defaults: bool) {
     let core = core.clone();
     std::thread::spawn(move || {
@@ -983,9 +1035,20 @@ fn local_pick_set(core: &Arc<Core>, app: &App, paths: Vec<String>) {
     };
     s.set_local_file(ss(&shown));
     s.set_tab(1);
+    s.set_launch(2);
+    show_local(app, &paths);
     let toast = if paths.len() == 1 { ui(&lang, "toast_file_loaded") } else { uif(&lang, "toast_files_loaded", &[("n", &paths.len().to_string())]) };
     LOCAL_FILES.with(|f| *f.borrow_mut() = paths);
     show_toast(app, &toast, 1);
+}
+
+/// Lista "Por convertir": solo los nombres.
+fn show_local(app: &App, paths: &[String]) {
+    let names: Vec<SharedString> = paths
+        .iter()
+        .map(|p| ss(&std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.clone())))
+        .collect();
+    app.global::<S>().set_local_list(ModelRc::new(VecModel::from(names)));
 }
 
 /// Enlaces http(s) de un texto (uno por linea), sin repetir y en orden.
@@ -1060,7 +1123,10 @@ pub fn setup(core: &Arc<Core>, app: &App) {
         let s = a.global::<S>();
         s.set_url(ss(""));
         s.set_has_preview(false);
-        fit_window_soon(&a);
+        s.set_bg_on(false);
+        s.set_trim_start(ss(""));
+        s.set_trim_end(ss(""));
+        s.set_qrows(ModelRc::default());
         s.set_title_line(ss(""));
         s.set_is_playlist(false);
     });
@@ -1119,6 +1185,35 @@ pub fn setup(core: &Arc<Core>, app: &App) {
         });
     });
     cb!(on_cancel, |_a, c| { jobs::cancel_all(&c); });
+    cb!(on_cancel_current, |_a, c| { jobs::cancel_current(&c); });
+    // Acciones del lanzador. No cambian los ajustes guardados: 0 video tal
+    // cual, 1 solo audio, 2 descargar y convertir.
+    cb!(on_quick, |a, c, kind: i32| {
+        let s = a.global::<S>();
+        if s.get_st() != 1 || s.get_url().trim().is_empty() { return; }
+        let mut p = build_payload(&c, &a);
+        p.mode = if kind == 1 { "audio" } else { "video" }.into();
+        p.direct = kind == 0;
+        if !c.running.load(Ordering::SeqCst) { s.set_progress(0.0); }
+        push_log(&a, &format!("$ {}", p.url));
+        s.set_launch_job(true);
+        jobs::enqueue(&c, p);
+    });
+    cb!(on_trim_edited, |a, _c| {
+        let s = a.global::<S>();
+        let d = s.get_pv_duration();
+        let from = trim_pos(&s.get_trim_start(), 0.0, d);
+        s.set_trim_from(from);
+        s.set_trim_to(trim_pos(&s.get_trim_end(), d, d).max(from));
+    });
+    cb!(on_local_remove, |a, _c, i: i32| {
+        let left = LOCAL_FILES.with(|f| {
+            let mut f = f.borrow_mut();
+            if i < 0 { f.clear(); } else if (i as usize) < f.len() { f.remove(i as usize); }
+            f.clone()
+        });
+        show_local(&a, &left);
+    });
     cb!(on_batch_import, |a, c| {
         let lang = c.lang();
         if a.global::<S>().get_st() != 1 { dialog(&a, 3, &ui(&lang, "err_no_deps"), "", ""); return; }
@@ -1352,6 +1447,7 @@ pub fn setup(core: &Arc<Core>, app: &App) {
     app.window().on_winit_window_event(move |_win, ev| {
         use winit::event::WindowEvent;
         if let Some(a) = w2.upgrade() {
+            crate::launcher::window_event(&a, ev);
             match ev {
                 WindowEvent::DroppedFile(p) => {
                     a.global::<S>().set_local_dragging(false);

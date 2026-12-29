@@ -44,6 +44,8 @@ pub struct Job {
     pub title: String,
     pub status: i32, // 0 espera, 1 procesando, 2 listo, 3 fallo
     pub output: String,
+    /// Por que fallo (se ve en su fila).
+    pub note: String,
     pub task: crate::jobs::Task,
 }
 
@@ -78,8 +80,8 @@ thread_local! {
     // Ultimos eventos "amigables" (niveles 2..5) que se ven en la tarjeta de Actividad.
     pub static EVENTS: RefCell<Option<Rc<VecModel<LogLine>>>> = const { RefCell::new(None) };
     pub static TOAST: slint::Timer = slint::Timer::default();
-    // Oculta la Actividad flotante un rato despues de terminar un trabajo.
-    pub static ACT_HIDE: slint::Timer = slint::Timer::default();
+    // Miniaturas ya convertidas para la lista (se reconstruye a menudo).
+    static ROW_THUMBS: RefCell<HashMap<String, slint::Image>> = RefCell::new(HashMap::new());
 }
 
 pub fn init_models(app: &App) {
@@ -202,6 +204,11 @@ impl Core {
         });
     }
 
+    /// Etapa del trabajo en curso: 0 descargando, 1 convirtiendo.
+    pub fn stage(&self, n: i32) {
+        self.ui(move |a| a.global::<S>().set_stage(n));
+    }
+
     pub fn toast(&self, msg: &str, kind: i32) {
         let m = msg.to_string();
         self.ui(move |a| show_toast(a, &m, kind));
@@ -277,6 +284,8 @@ impl Core {
                     j.status = if ok { 2 } else { 3 };
                     if ok {
                         j.output = out.clone();
+                    } else {
+                        j.note = message.to_string();
                     }
                 }
             }
@@ -298,19 +307,6 @@ impl Core {
             let s = a.global::<S>();
             s.set_busy(false);
             s.set_current_state(if ok { 2 } else { 3 });
-            // La flotante se queda unos segundos para ver el resultado (mas si
-            // fallo, para alcanzar a leer el error) y se oculta si no empezo otro.
-            let weak = a.as_weak();
-            ACT_HIDE.with(|t| {
-                t.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(if ok { 6 } else { 10 }), move || {
-                    if let Some(a) = weak.upgrade() {
-                        let s = a.global::<S>();
-                        if s.get_current_state() != 1 {
-                            s.set_act_visible(false);
-                        }
-                    }
-                });
-            });
             s.set_progress_label(SharedString::from(label));
             if ok && !out.is_empty() {
                 s.set_can_open_folder(true);
@@ -349,25 +345,52 @@ impl Core {
 
     // ------------------------------------------------------------ cola (UI)
     pub fn emit_queue(&self) {
-        let (items, active): (Vec<crate::QItem>, i32) = {
+        struct Row { id: i32, title: String, status: i32, output: String, note: String, detail: String, kind: i32, thumb: String, px: Option<(Vec<u8>, u32, u32)> }
+        let (rows, active): (Vec<Row>, i32) = {
             let q = self.queue.lock().unwrap();
-            let items = q
+            let cache = self.thumb_cache.lock().unwrap();
+            let rows = q
                 .jobs
                 .iter()
-                .map(|j| crate::QItem {
-                    id: j.id,
-                    title: SharedString::from(j.title.as_str()),
-                    status: j.status,
-                    output: SharedString::from(j.output.as_str()),
+                .map(|j| {
+                    let (detail, kind, thumb) = crate::jobs::describe(&j.task);
+                    let px = cache.get(&thumb).cloned();
+                    Row { id: j.id, title: j.title.clone(), status: j.status, output: j.output.clone(), note: j.note.clone(), detail, kind, thumb, px }
                 })
                 .collect();
             let active = q.jobs.iter().filter(|j| j.status == 0 || j.status == 1).count() as i32;
-            (items, active)
+            (rows, active)
         };
         self.ui(move |a| {
+            // Lo mas reciente arriba: es lo que se acaba de pedir.
+            let items: Vec<crate::QItem> = rows
+                .into_iter()
+                .rev()
+                .map(|r| {
+                    let thumb = ROW_THUMBS.with(|c| {
+                        let mut c = c.borrow_mut();
+                        if let (None, Some((px, w, h))) = (c.get(&r.thumb), r.px) {
+                            c.insert(r.thumb.clone(), crate::ui_bridge::buf_to_image(&px, w, h));
+                        }
+                        c.get(&r.thumb).cloned()
+                    });
+                    crate::QItem {
+                        id: r.id,
+                        title: r.title.into(),
+                        status: r.status,
+                        output: r.output.into(),
+                        note: r.note.into(),
+                        detail: r.detail.into(),
+                        kind: r.kind,
+                        has_thumb: thumb.is_some(),
+                        thumb: thumb.unwrap_or_default(),
+                    }
+                })
+                .collect();
             let s = a.global::<S>();
             s.set_queue(slint::ModelRc::new(VecModel::from(items)));
             s.set_queue_active(active);
+            s.set_pending_text(crate::lang::uif(&s.get_lang(), "list_pending", &[("n", &active.to_string())]).into());
         });
     }
 }

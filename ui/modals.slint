@@ -1,9 +1,29 @@
 import { Pal, Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { S } from "state.slint";
-import { Icon, Panel, Btn, Field, Select, Check, VScroll, FieldLabel } from "widgets.slint";
+import { Icon, Glass, Btn, Field, Select, Check, Switch, VScroll, FieldLabel } from "widgets.slint";
 
-// Contenedor base de un modal (fondo oscurecido + panel de cristal).
+// Hoja de cristal de los modales: opaca, para que no se lea lo de detras, pero
+// con el mismo fondo difuminado de la ventana bajo el vidrio.
+component Sheet inherits Rectangle {
+    background: Pal.brutal ? Pal.panel : transparent;
+    border-width: Pal.brutal ? Pal.border-w : 0px;
+    border-color: Pal.line-strong;
+    Rectangle {
+        visible: !Pal.brutal;
+        border-radius: Pal.radius * 1.15;
+        clip: true;
+        background: Pal.bg;
+        Image { width: 100%; height: 100%; source: Pal.ambient; image-fit: fill; opacity: S.pref-tint ? 0.55 : 0.2; }
+        Image { width: 100%; height: 100%; source: S.bg-image; image-fit: fill; visible: S.bg-on && S.pref-tint; opacity: 0.5; }
+    }
+    Glass { }
+    if Pal.brutal: Rectangle { x: parent.width; y: 6px; width: 6px; height: parent.height; background: Pal.hard-panel; }
+    if Pal.brutal: Rectangle { x: 6px; y: parent.height; width: parent.width - 6px; height: 6px; background: Pal.hard-panel; }
+    @children
+}
+
+// Contenedor base de un modal (fondo oscurecido + hoja de cristal).
 component ModalFrame inherits Rectangle {
     in property <string> title;
     in property <length> w: 680px;
@@ -23,21 +43,23 @@ component ModalFrame inherits Rectangle {
             }
         }
     }
-    panel := Panel {
+    panel := Sheet {
         width: Math.min(root.w, root.width - 48px);
         height: Math.min(root.height - 48px, 700px);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        alpha: Pal.a-strong;
         VerticalLayout {
+            // La barra de desplazamiento va en el margen, para que las tarjetas
+            // queden centradas en la hoja (el registro, 5, trae la suya dentro).
             padding: 21px;
+            padding-right: S.modal == 5 ? 21px : 7px;
             spacing: 14px;
             HorizontalLayout {
+                padding-right: S.modal == 5 ? 0px : 14px;
                 spacing: 16px;
                 VerticalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
-                    Text { text: "LIQUIDCAT"; color: Pal.accent; font-size: 10px; font-weight: 800; }
                     Text { text: root.title; color: Pal.text; font-size: 22px; font-weight: 700; }
                 }
                 // Los botones van centrados en su propia columna: dentro de la
@@ -53,7 +75,6 @@ component ModalFrame inherits Rectangle {
                     }
                 }
             }
-            Rectangle { height: 1px; background: Pal.line; }
             @children
         }
     }
@@ -63,9 +84,8 @@ component ModalFoot inherits VerticalLayout {
     // Sin esto el layout raiz (VerticalLayout) se estira y reparte el espacio
     // sobrante con el contenido, dejando los botones enormes.
     vertical-stretch: 0;
-    spacing: 14px;
-    Rectangle { height: 1px; background: Pal.line; }
     HorizontalLayout {
+        padding-right: S.modal == 5 ? 0px : 14px;
         spacing: 10px;
         alignment: end;
         // Altura fija de una fila de botones: evita que se estiren en vertical.
@@ -86,10 +106,25 @@ component H3 inherits HorizontalLayout {
 }
 
 component Box inherits Rectangle {
-    background: Pal.input.with-alpha(Pal.a-soft);
-    border-radius: Pal.radius-sm;
+    background: Pal.brutal ? Pal.input : Pal.input.with-alpha(0.42);
+    border-radius: Pal.brutal ? 0px : 16px;
     border-width: 1px;
-    border-color: Pal.line.with-alpha(Pal.a-border);
+    border-color: Pal.brutal ? Pal.line : Pal.text.with-alpha(0.09);
+}
+
+// Fila de ajuste: texto a la izquierda y control a la derecha.
+component Row inherits HorizontalLayout {
+    in property <string> text;
+    height: 40px;
+    spacing: 12px;
+    Text { text: root.text; color: Pal.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+    @children
+}
+
+component SwitchRow inherits Row {
+    in-out property <bool> checked;
+    callback toggled();
+    Switch { checked: root.checked; toggled => { root.checked = !root.checked; root.toggled(); } }
 }
 
 component WikiItem inherits Box {
@@ -157,82 +192,75 @@ export component AllModals inherits Rectangle {
         VScroll {
             vertical-stretch: 1;
             VerticalLayout {
-                padding-right: 6px;
-                H3 { icon: "palette"; text: T.set-theme; tint: Pal.c-preview; }
-                // rejilla de temas (4 columnas, posicion absoluta)
-                Rectangle {
-                    property <length> cw: (self.width - 27px) / 4;
-                    height: 83px * 4;
-                    for th[i] in S.themes: Rectangle {
-                        x: mod(i, 4) * (parent.cw + 9px);
-                        y: floor(i / 4) * 83px;
-                        width: parent.cw;
-                        height: 74px;
-                        border-radius: Pal.radius-sm;
-                        border-width: S.theme == th.id ? 2px : 1px;
-                        border-color: S.theme == th.id || tt.has-hover ? Pal.accent : Pal.line.with-alpha(Pal.a-border);
-                        background: S.theme == th.id ? Pal.accent.with-alpha(0.16) : Pal.input.with-alpha(Pal.a-soft);
-                        VerticalLayout {
-                            padding: 11px;
-                            spacing: 9px;
+                spacing: 12px;
+                Box { VerticalLayout {
+                    padding: 16px;
+                    padding-top: 6px;
+                    padding-bottom: 8px;
+                    H3 { icon: "palette"; text: T.set-theme; tint: Pal.c-preview; }
+                    // rejilla de temas (5 x 3, posicion absoluta)
+                    Rectangle {
+                        property <length> cw: (self.width - 40px) / 5;
+                        height: 84px * 3;
+                        for th[i] in S.themes: Rectangle {
+                            x: mod(i, 5) * (parent.cw + 10px);
+                            y: floor(i / 5) * 84px + 4px;
+                            width: parent.cw;
+                            height: 74px;
+                            property <bool> on: S.theme == th.id;
                             Rectangle {
-                                height: 23px;
-                                border-radius: 6px;
-                                clip: true;
+                                y: 0px;
+                                height: 46px;
+                                border-radius: Pal.brutal ? 0px : 14px;
                                 background: th.c1;
-                                Rectangle { x: parent.width * 0.4; width: parent.width * 0.3; background: th.c2; }
-                                Rectangle { x: parent.width * 0.7; width: parent.width * 0.3; background: th.c3; }
+                                border-width: parent.on ? 2px : 1px;
+                                border-color: parent.on ? Pal.accent : tt.has-hover ? Pal.text.with-alpha(0.5) : Pal.text.with-alpha(0.14);
+                                Rectangle { x: parent.width / 2 - 19px; width: 22px; height: 22px; border-radius: Pal.brutal ? 0px : 11px; background: th.c2; }
+                                Rectangle { x: parent.width / 2 - 3px; width: 22px; height: 22px; border-radius: Pal.brutal ? 0px : 11px; background: th.c3; }
                             }
-                            Text { text: th.name; color: Pal.text; font-size: 12px; font-weight: 700; overflow: elide; }
+                            Text { y: 50px; width: 100%; height: 20px; text: th.name; color: parent.on ? Pal.accent : Pal.text; font-size: 12px; font-weight: parent.on ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                            tt := TouchArea { mouse-cursor: pointer; clicked => { S.set-theme(th.id); } }
                         }
-                        tt := TouchArea { mouse-cursor: pointer; clicked => { S.set-theme(th.id); } }
                     }
-                }
-                // Al cambiarla se vuelve a aplicar el tema actual (y se guarda).
-                VerticalLayout {
-                    spacing: 3px;
-                    Check { text: T.pref-sysaccent; checked <=> S.pref-sysaccent; toggled(b) => { S.set-theme(S.theme); } }
+                    // Al cambiarla se vuelve a aplicar el tema actual (y se guarda).
+                    SwitchRow { text: T.pref-sysaccent; checked <=> S.pref-sysaccent; toggled => { S.set-theme(S.theme); } }
                     Text { text: T.pref-sysaccent-hint; color: Pal.muted; font-size: 11.5px; wrap: word-wrap; }
-                }
+                } }
 
-                H3 { icon: "globe"; text: T.set-lang; tint: Pal.c-preview; }
-                HorizontalLayout {
-                    spacing: 12px;
-                    padding-top: 4px;
-                    FieldLabel { text: T.set-lang-label; vertical-alignment: center; }
-                    Select {
-                        select-id: 17;
-                        horizontal-stretch: 1;
-                        max-width: 240px;
-                        h: Theme.control-h;
-                        options: S.lang-names;
-                        current <=> S.lang-idx;
-                        selected(i) => { S.set-lang(S.lang-codes[i]); }
+                Box { VerticalLayout {
+                    padding: 16px;
+                    padding-top: 6px;
+                    padding-bottom: 8px;
+                    H3 { icon: "sliders"; text: T.set-prefs; tint: Pal.c-sliders; }
+                    Row {
+                        text: T.set-lang-label;
+                        VerticalLayout { alignment: center; Select {
+                            select-id: 17;
+                            width: 220px;
+                            h: Theme.control-h;
+                            options: S.lang-names;
+                            current <=> S.lang-idx;
+                            selected(i) => { S.set-lang(S.lang-codes[i]); }
+                        } }
                     }
-                }
-
-                H3 { icon: "sliders"; text: T.set-prefs; tint: Pal.c-sliders; }
-                VerticalLayout {
-                    spacing: 10px;
-                    padding-top: 4px;
-                    Check { text: T.pref-notify; checked <=> S.pref-notify; toggled(b) => { S.prefs-changed(); } }
-                    Check { text: T.pref-open; checked <=> S.pref-open; toggled(b) => { S.prefs-changed(); } }
-                    Check { text: T.pref-autoupd; checked <=> S.pref-autoupd; toggled(b) => { S.prefs-changed(); } }
-                    Check { text: T.pref-remember; checked <=> S.pref-remember; toggled(b) => { S.prefs-changed(); } }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        FieldLabel { text: T.adv-cookies; vertical-alignment: center; }
-                        Select {
+                    if S.can-launch: SwitchRow { text: T.pref-launcher; checked <=> S.pref-launcher; toggled => { S.prefs-changed(); } }
+                    SwitchRow { text: T.pref-tint; checked <=> S.pref-tint; toggled => { S.prefs-changed(); } }
+                    SwitchRow { text: T.pref-notify; checked <=> S.pref-notify; toggled => { S.prefs-changed(); } }
+                    SwitchRow { text: T.pref-open; checked <=> S.pref-open; toggled => { S.prefs-changed(); } }
+                    SwitchRow { text: T.pref-autoupd; checked <=> S.pref-autoupd; toggled => { S.prefs-changed(); } }
+                    SwitchRow { text: T.pref-remember; checked <=> S.pref-remember; toggled => { S.prefs-changed(); } }
+                    Row {
+                        text: T.adv-cookies;
+                        VerticalLayout { alignment: center; Select {
                             select-id: 16;
-                            horizontal-stretch: 1;
-                            max-width: 240px;
+                            width: 220px;
                             h: Theme.control-h;
                             options: [T.adv-cookies-none, "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi", T.adv-cookies-file];
                             current <=> S.pref-cookies-idx;
                             selected(i) => { S.cookies-idx = i; S.prefs-changed(); S.test-cookies(); }
-                        }
+                        } }
                     }
-                }
+                } }
 
                 H3 { icon: "hard-drive"; text: T.set-deps; tint: Pal.c-file; }
                 VerticalLayout { padding-bottom: 6px; Text { text: T.set-deps-hint; color: Pal.muted; font-size: 12px; wrap: word-wrap; } }
@@ -343,7 +371,6 @@ export component AllModals inherits Rectangle {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 12px;
-                padding-right: 6px;
                 VerticalLayout {
                     spacing: 12px;
                     Box {
@@ -446,7 +473,6 @@ export component AllModals inherits Rectangle {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 12px;
-                padding-right: 6px;
                 Text { text: T.wiki-intro; color: Pal.text; font-size: 13px; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 12px;
@@ -458,7 +484,7 @@ export component AllModals inherits Rectangle {
                         WikiItem { icon: "check"; head: T.wiki-h-presets; body: T.wiki-p-presets; }
                         WikiItem { icon: "settings"; head: T.wiki-h-advanced; body: T.wiki-p-advanced; }
                         WikiItem { icon: "file-video"; head: T.wiki-h-local; body: T.wiki-p-local; }
-                        WikiItem { icon: "terminal"; head: T.wiki-h-activity; body: T.wiki-p-activity; }
+                        WikiItem { icon: "link"; head: T.wiki-h-quick; body: T.wiki-p-quick; }
                         WikiItem { icon: "palette"; head: T.wiki-h-settings; body: T.wiki-p-settings; }
                     }
                     VerticalLayout {
@@ -487,7 +513,6 @@ export component AllModals inherits Rectangle {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 8px;
-                padding-right: 6px;
                 if S.history.length == 0: Text { text: T.hist-empty; color: Pal.muted; font-size: 12px; }
                 for h[i] in S.history: Box {
                     height: 68px;
@@ -583,13 +608,12 @@ export component AllModals inherits Rectangle {
     if S.dep-show: Rectangle {
         background: #03081099;
         TouchArea { }
-        Panel {
+        Sheet {
             // Alto segun el contenido (mensajes de error largos) y opaco.
             width: 440px;
             height: Math.min(dep-lay.preferred-height, parent.height - 40px);
             x: Math.round((parent.width - self.width) / 2 / 1phx) * 1phx;
             y: Math.round((parent.height - self.height) / 2 / 1phx) * 1phx;
-            alpha: Pal.a-solid;
             dep-lay := VerticalLayout {
                 padding: 22px;
                 spacing: 12px;
@@ -653,12 +677,11 @@ export component AllModals inherits Rectangle {
                 }
             }
         }
-        upd-panel := Panel {
+        upd-panel := Sheet {
             width: Math.min(380px, parent.width - 40px);
             height: Math.min(upd-lay.preferred-height, parent.height - 40px);
             x: Math.round((parent.width - self.width) / 2 / 1phx) * 1phx;
             y: Math.round((parent.height - self.height) / 2 / 1phx) * 1phx;
-            alpha: Pal.a-solid;
             upd-lay := VerticalLayout {
                 padding: 18px;
                 spacing: 10px;
@@ -730,14 +753,13 @@ export component AllModals inherits Rectangle {
     if S.dlg != 0: Rectangle {
         background: #03081099;
         TouchArea { }
-        Panel {
+        Sheet {
             // El alto sale del contenido: con un mensaje largo el boton se
             // salia del panel. Opaco para que no se lea lo de detras.
             width: S.dlg == 6 ? 580px : S.dlg == 3 ? 460px : 440px;
             height: Math.min(dlg-lay.preferred-height, parent.height - 40px);
             x: Math.round((parent.width - self.width) / 2 / 1phx) * 1phx;
             y: Math.round((parent.height - self.height) / 2 / 1phx) * 1phx;
-            alpha: Pal.a-solid;
             dlg-lay := VerticalLayout {
                 padding: 22px;
                 spacing: 12px;

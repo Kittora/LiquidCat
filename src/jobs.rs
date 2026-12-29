@@ -83,6 +83,8 @@ pub struct FmtInfo {
     pub codec: String,
     pub height: i64,
     pub ext: String,
+    pub fps: i64,
+    pub size: f64,
 }
 
 pub struct FormatsResult {
@@ -92,6 +94,7 @@ pub struct FormatsResult {
     pub video_info: Vec<FmtInfo>,
     pub audio_info: Vec<FmtInfo>,
     pub chips: Vec<String>,
+    pub duration: f64,
     pub description: String,
     pub thumbnail: String,
     pub uploader: String,
@@ -146,13 +149,15 @@ pub fn fetch_formats(core: &Core, url: &str, cookies: &str) -> Result<FormatsRes
                 codec: vcodec.to_string(),
                 height: f.get("height").and_then(Value::as_i64).unwrap_or(0),
                 ext: ext.to_string(),
+                fps: f.get("fps").and_then(Value::as_f64).unwrap_or(0.0).round() as i64,
+                size,
             });
         }
         if acodec != "none" && vcodec == "none" {
             let abr = f.get("abr").and_then(Value::as_f64).map(|v| format!(" {}k", v as i64)).unwrap_or_default();
             let label = format!("{}{abr} · {size_txt} · {ext}", codec_name(acodec));
             audio.push((fid, label));
-            audio_info.push(FmtInfo { codec: acodec.to_string(), height: 0, ext: ext.to_string() });
+            audio_info.push(FmtInfo { codec: acodec.to_string(), height: 0, ext: ext.to_string(), fps: 0, size });
         }
     }
     video.reverse();
@@ -188,6 +193,7 @@ pub fn fetch_formats(core: &Core, url: &str, cookies: &str) -> Result<FormatsRes
         video_info,
         audio_info,
         chips,
+        duration: data.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
         description: s("description"),
         thumbnail: s("thumbnail"),
         uploader,
@@ -197,7 +203,7 @@ pub fn fetch_formats(core: &Core, url: &str, cookies: &str) -> Result<FormatsRes
 }
 
 /// Nombre corto y conocido de un codec de yt-dlp ("avc1.640028" -> "H.264").
-fn codec_name(c: &str) -> String {
+pub fn codec_name(c: &str) -> String {
     let l = c.to_lowercase();
     let name = if l.starts_with("avc") || l.starts_with("h264") {
         "H.264"
@@ -344,13 +350,44 @@ pub fn enqueue_local(core: &Arc<Core>, payload: LocalPayload) -> i32 {
     enqueue_task(core, title, Task::Local(Box::new(payload)))
 }
 
+/// Resumen de un trabajo para la lista: (detalle, tipo, miniatura). Tipo: 0 solo
+/// descarga, 1 descarga y conversion, 2 archivo local.
+pub fn describe(task: &Task) -> (String, i32, String) {
+    fn vcodec(c: &str) -> &'static str {
+        match c { "hevc" => "H.265", "av1" => "AV1", "vp9" => "VP9", _ => "H.264" }
+    }
+    match task {
+        Task::Download(p) => {
+            let mut parts = Vec::new();
+            if p.mode == "audio" {
+                parts.push(if p.direct { "Audio".to_string() } else { p.audio_codec.to_uppercase() });
+            } else {
+                match p.quality.as_str() {
+                    "" => {}
+                    "2160" => parts.push("4K".into()),
+                    "h264" => parts.push("H.264 + AAC".into()),
+                    q => parts.push(format!("{q}p")),
+                }
+                if !p.direct {
+                    parts.push(vcodec(&p.codec).into());
+                }
+            }
+            (parts.join(", "), if p.direct { 0 } else { 1 }, p.thumb_url.clone())
+        }
+        Task::Local(p) => {
+            let d = match p.mode.as_str() { "audio" => p.audio_codec.to_uppercase(), "gif" => "GIF".into(), _ => vcodec(&p.codec).into() };
+            (d, 2, String::new())
+        }
+    }
+}
+
 fn enqueue_task(core: &Arc<Core>, title: String, task: Task) -> i32 {
     let id = {
         let mut q = core.queue.lock().unwrap();
         q.cancelled = false; // un trabajo nuevo reactiva la cola
         q.seq += 1;
         let id = q.seq;
-        q.jobs.push(Job { id, title, status: 0, output: String::new(), task });
+        q.jobs.push(Job { id, title, status: 0, output: String::new(), note: String::new(), task });
         id
     };
     core.emit_queue();
@@ -403,7 +440,9 @@ fn queue_run(core: Arc<Core>) {
                 let s = a.global::<crate::S>();
                 s.set_current_title(title.as_str().into());
                 s.set_current_state(1);
-                s.set_act_visible(true);
+                s.set_progress(0.0);
+                s.set_stage(0);
+                s.set_progress_label(Default::default());
             });
         }
         core.ui(|a| {
@@ -425,6 +464,11 @@ fn queue_run(core: Arc<Core>) {
         a.global::<crate::S>().set_busy(false);
     });
     core.emit_queue();
+}
+
+/// Detiene solo el trabajo en curso; la cola sigue con el siguiente.
+pub fn cancel_current(core: &Arc<Core>) {
+    core.cancel.store(true, Ordering::SeqCst);
 }
 
 pub fn cancel_all(core: &Arc<Core>) {
@@ -508,6 +552,7 @@ fn parse_percent(line: &str) -> Option<f64> {
 }
 
 fn run_ytdlp(core: &Core, cmd: Command, label: &str) -> i32 {
+    core.stage(0);
     let lang = core.lang();
     let mut last = Instant::now() - Duration::from_secs(1);
     let rc = media::run_streaming(cmd, &core.cancel, |line| {
@@ -570,6 +615,7 @@ fn encode_video(
 }
 
 fn run_ffmpeg(core: &Core, cmd: Command, duration: Option<f64>, label: &str) -> i32 {
+    core.stage(1);
     let lang = core.lang();
     let mut duration = duration;
     let mut last = Instant::now() - Duration::from_secs(1);
@@ -647,7 +693,7 @@ fn trim_window(p: &Payload) -> Option<(f64, Option<f64>)> {
 }
 
 /// "90", "1:30", "01:01:30" o con decimales ("1:30.5") -> segundos.
-fn parse_secs(t: &str) -> Option<f64> {
+pub fn parse_secs(t: &str) -> Option<f64> {
     let mut total = 0.0;
     for part in t.split(':') {
         let v: f64 = part.trim().parse().ok()?;

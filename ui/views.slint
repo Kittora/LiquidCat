@@ -1,780 +1,611 @@
 import { Pal, Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { S } from "state.slint";
-import { Icon, Panel, Btn, Field, Select, Check, Slide, ProgressBar, VScroll, FieldLabel, CardHead, Chip } from "widgets.slint";
+import { S, QItem } from "state.slint";
+import { Icon, Panel, Btn, Field, Select, Check, Slide, VScroll, FieldLabel, Seg, Switch, TrimBar, TimeFmt, LinkBtn, Glass } from "widgets.slint";
 
-// Grupo "etiqueta + control".
+// Las dos vistas comparten la misma rejilla: contenido a la izquierda y una
+// columna de ancho fijo a la derecha, con los mismos margenes en los cuatro
+// lados (los pone app.slint).
+
+// Tarjeta con el relleno comun, igual en todos sus lados.
+component Card inherits Panel {
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap-md;
+        alignment: start;
+        @children
+    }
+}
+
+// Titulo de tarjeta: icono, texto y acciones a la derecha.
+component Head inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> note;
+    in property <color> tint: Pal.text;
+    height: 24px;
+    spacing: 8px;
+    if root.icon != "": Icon { name: root.icon; size: 17px; tint: root.tint; }
+    Text { text: root.title; color: root.tint; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+    Text { text: root.note; color: Pal.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+    @children
+}
+
 component FG inherits VerticalLayout {
     in property <string> label;
     min-width: 0px;
-    spacing: Theme.gap-sm;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    spacing: 5px;
     FieldLabel { text: root.label; }
     @children
 }
 
-// Valor del slider (chip) junto a la etiqueta.
-component CqRow inherits HorizontalLayout {
-    in property <int> value;
-    FieldLabel { text: T.field-cq; horizontal-stretch: 1; }
+// Una calidad: nombre, detalle y tamano.
+component QualityRow inherits Rectangle {
+    in property <string> name;
+    in property <string> detail;
+    in property <string> size;
+    in property <bool> active;
+    callback clicked();
+    height: 29px;
+    border-radius: Pal.radius-sm;
+    border-width: Pal.brutal ? 2px : 1px;
+    border-color: root.active ? Pal.c-layers : transparent;
+    background: root.active ? Pal.c-layers.with-alpha(0.14) : ta.has-hover ? Pal.panel-strong.with-alpha(0.5) : transparent;
+    animate background, border-color { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        Text { width: 58px; text: root.name; color: root.active ? Pal.c-layers : Pal.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+        Text { horizontal-stretch: 1; text: root.detail; color: Pal.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+        Text { text: root.size; color: Pal.text; font-size: 12.5px; vertical-alignment: center; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component BitrateSelect inherits Select {
+    select-id: 10;
+    options: [T.adv-bitrate-default, "320 kbps", "256 kbps", "192 kbps", "128 kbps", "96 kbps"];
+}
+
+// Acelerador, codec y calidad de video: iguales en las dos vistas.
+component VideoCodec inherits VerticalLayout {
+    in-out property <int> codec;
+    in-out property <int> hw;
+    in-out property <int> cq;
+    in property <int> hw-id;
+    // Ultimo campo de la fila (el audio en Enlace; nada en Archivo local).
+    in-out property <int> bitrate;
+    in property <bool> with-bitrate;
+    spacing: Theme.gap-md;
+    FG {
+        label: T.field-vcodec;
+        Seg { options: ["H.264", "H.265", "AV1", "VP9"]; current <=> root.codec; }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        FG {
+            label: T.accel;
+            Select {
+                select-id: root.hw-id;
+                options: S.is-mac ? ["Apple", "CPU"] : ["NVIDIA", "AMD", "Intel", "CPU"];
+                current <=> root.hw;
+            }
+        }
+        if root.with-bitrate: FG { label: T.mode-audio; BitrateSelect { current <=> root.bitrate; } }
+    }
+    VerticalLayout {
+        spacing: 3px;
+        HorizontalLayout {
+            FieldLabel { text: T.quality; horizontal-stretch: 1; vertical-alignment: center; }
+            Text { text: "CQ " + root.cq; color: Pal.c-sliders; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+        }
+        Slide { tint: Pal.c-sliders; value <=> root.cq; }
+        HorizontalLayout {
+            Text { text: T.cq-best; color: Pal.muted; font-size: 11px; horizontal-stretch: 1; }
+            Text { text: T.cq-lite; color: Pal.muted; font-size: 11px; horizontal-alignment: right; }
+        }
+    }
+}
+
+component FolderCard inherits Panel {
+    in property <string> path;
+    in property <string> note;
+    in property <bool> low;
+    callback change();
+    vertical-stretch: 0;
+    height: 52px;
+    HorizontalLayout {
+        padding-left: Theme.pad;
+        padding-right: Theme.pad;
+        spacing: 10px;
+        Icon { name: "folder"; size: 18px; tint: Pal.c-folder; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.path; color: Pal.text; font-size: 12.5px; min-height: 19px; overflow: elide; }
+            if root.note != "": Text { text: root.note; color: root.low ? Pal.warning : Pal.muted; font-size: 11px; min-height: 17px; overflow: elide; }
+        }
+        LinkBtn { text: T.folder-change; clicked => { root.change(); } }
+    }
+}
+
+// Boton principal, a todo lo ancho de la columna.
+component GoBtn inherits Btn {
+    height: 46px;
+    kind: "success";
+    big: true;
+    Glass { source: Pal.glass-btn; }
+}
+
+// ======================================================================
+//  Lista de descargas y conversiones
+// ======================================================================
+component Bar inherits Rectangle {
+    in property <float> value;
+    in property <color> tint;
+    height: 6px;
+    border-radius: Pal.brutal ? 0px : 3px;
+    clip: true;
+    background: Pal.line-strong.with-alpha(0.45);
     Rectangle {
-        min-width: 34px;
-        height: 22px;
-        border-radius: Pal.brutal ? 2px : 11px;
-        border-width: 1px;
-        border-color: Pal.line.with-alpha(Pal.a-border);
-        background: Pal.input.with-alpha(Pal.a-soft);
-        Text { text: root.value; color: Pal.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        x: 0px;
+        width: parent.width * Math.clamp(root.value, 0, 1);
+        background: root.tint;
+        border-radius: parent.border-radius;
+        animate width { duration: 180ms; }
+    }
+}
+
+component JobRow inherits Rectangle {
+    in property <QItem> q;
+    property <bool> running: q.status == 1;
+    property <bool> converting: root.q.kind == 2 || S.stage == 1;
+    property <color> tint: q.status == 2 ? Pal.success : q.status == 3 ? Pal.danger : !running ? Pal.muted : converting && root.q.kind != 0 ? Pal.c-sliders : Pal.c-layers;
+    height: 64px;
+    HorizontalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 14px;
+        Rectangle {
+            width: 85px;
+            height: 48px;
+            border-radius: Pal.radius-sm;
+            clip: true;
+            background: Pal.input.with-alpha(0.7);
+            if root.q.has-thumb: Image { width: 100%; height: 100%; source: root.q.thumb; image-fit: cover; }
+            if !root.q.has-thumb: Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 20px;
+                height: 20px;
+                size: 20px;
+                name: root.q.kind == 2 ? "refresh" : "download";
+                tint: Pal.muted;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 6px;
+            HorizontalLayout {
+                height: 20px;
+                spacing: 10px;
+                Text { text: root.q.title; color: Pal.text; font-size: 13px; font-weight: 700; vertical-alignment: center; overflow: elide; min-width: 60px; }
+                Text { text: root.q.detail; color: Pal.muted; font-size: 12px; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.running ? (S.progress-label != "" ? S.progress-label : T.q-running) : root.q.status == 0 ? T.q-pending : root.q.status == 2 ? T.q-done : T.q-failed;
+                    color: root.tint;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            // Descarga en azul y conversion en su color; con las dos etapas la
+            // barra se parte en dos mitades iguales.
+            if root.running && root.q.kind == 1: HorizontalLayout {
+                spacing: 6px;
+                height: 6px;
+                Bar { horizontal-stretch: 1; tint: Pal.c-layers; value: S.stage == 1 ? 1 : S.progress; }
+                Bar { horizontal-stretch: 1; tint: Pal.c-sliders; value: S.stage == 1 ? S.progress : 0; }
+            }
+            if root.running && root.q.kind != 1: Bar { tint: root.tint; value: S.progress; }
+            if root.q.status == 3 && root.q.note != "": Text { text: root.q.note; color: Pal.muted; font-size: 12px; min-height: 18px; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                icon-only: true;
+                icon: root.q.status == 2 ? "folder" : "x";
+                clicked => {
+                    if (root.running) { S.cancel-current(); }
+                    else if (root.q.status == 2) { S.queue-open(root.q.id); }
+                    else { S.queue-remove(root.q.id); }
+                }
+            }
+        }
+    }
+}
+
+component JobList inherits Panel {
+    vertical-stretch: 1;
+    min-height: 150px;
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: 6px;
+        Head {
+            title: T.list-dl;
+            note: S.queue-active > 0 ? S.pending-text : "";
+            if S.queue-active > 1: LinkBtn { text: T.stop-all; tint: Pal.danger; clicked => { S.cancel(); } }
+            if S.queue.length > S.queue-active: LinkBtn { text: T.list-clear; tint: Pal.muted; clicked => { S.queue-clear(); } }
+            LinkBtn { text: T.act-details; tint: Pal.muted; clicked => { S.modal = 5; } }
+            LinkBtn { text: T.btn-history; clicked => { S.modal = 4; S.history-opened(); } }
+        }
+        if S.queue.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 10px;
+            HorizontalLayout { alignment: center; Icon { name: "download"; size: 26px; tint: Pal.muted.with-alpha(0.6); } }
+            Text { text: T.list-empty; color: Pal.muted; font-size: 12.5px; horizontal-alignment: center; }
+        }
+        if S.queue.length > 0: Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+            // La barra de desplazamiento va en el margen de la tarjeta: las
+            // filas llegan igual de lejos a los dos lados.
+            VScroll {
+                x: 0px;
+                width: parent.width + Theme.pad;
+                height: parent.height;
+                rail: Theme.pad;
+                for q[i] in S.queue: Rectangle {
+                    if i > 0: Rectangle { y: 0px; height: 1px; background: Pal.line.with-alpha(0.6); }
+                    VerticalLayout { JobRow { q: q; } }
+                }
+            }
+        }
+    }
+}
+
+// Columna derecha: las tarjetas se desplazan si no caben; el boton principal
+// siempre queda a la vista.
+component Side inherits VerticalLayout {
+    width: Theme.side-w;
+    horizontal-stretch: 0;
+    spacing: Theme.gap-card;
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 0px;
+        VScroll {
+            // Algo mas grande que la columna, para no cortar las sombras.
+            x: -Theme.gap-card;
+            y: -Theme.gap-card;
+            width: parent.width + Theme.gap-card + Theme.margin;
+            height: parent.height + Theme.gap-card;
+            rail: Theme.margin;
+            VerticalLayout {
+                padding-left: Theme.gap-card;
+                padding-top: Theme.gap-card;
+                spacing: Theme.gap-card;
+                @children
+            }
+        }
     }
 }
 
 // ======================================================================
-//  Descargador
+//  Enlace
 // ======================================================================
-export component DownloadView inherits VerticalLayout {
-    spacing: Theme.gap;
-
+export component DownloadView inherits HorizontalLayout {
+    spacing: Theme.gap-card;
     property <bool> is-video: S.mode-idx == 0;
-    property <bool> is-direct: S.direct-idx == 1;
+    property <bool> direct: S.direct-idx == 1;
+    property <[string]> names: ["", "4K", "1440p", "1080p", "720p", "480p"];
 
-    // ---- 1. Busqueda  |  Presets (lado a lado, como Salida | Codificacion)
-    HorizontalLayout {
-        spacing: Theme.gap;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: Theme.gap-card;
+        // ---- enlace
         Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido en todas las mitades: asi el reparto lo
-            // decide solo el stretch y las columnas quedan alineadas entre filas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                spacing: Theme.gap-sm;
-                alignment: start;
-                CardHead { step: "1"; icon: "search"; title: T.cat-search; tint: Pal.c-search; }
-                FieldLabel { text: T.field-url; }
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    url-field := Field {
-                        horizontal-stretch: 1;
-                        placeholder: "https://www.youtube.com/watch?v=...";
+            vertical-stretch: 0;
+            height: 52px;
+            HorizontalLayout {
+                padding-left: Theme.pad;
+                padding-right: Theme.pad;
+                spacing: 10px;
+                Icon { name: S.fetching ? "spinner" : "link"; spin: S.fetching; size: 18px; tint: Pal.accent; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Field {
+                        bare: true;
+                        placeholder: T.link-hint;
                         text <=> S.url;
                         edited(t) => { S.url-edited(t); }
                         accepted(t) => { S.fetch-formats(); }
                         changed has-focus => { S.url-has-focus = self.has-focus; }
                     }
-                    Btn { icon-only: true; icon: "x"; kind: "normal"; clicked => { S.clear-url(); } }
-                    Btn {
-                        kind: "primary";
-                        icon: S.fetching ? "spinner" : "search";
-                        icon-spin: S.fetching;
-                        text: S.fetching ? T.btn-fetch + "..." : T.btn-fetch;
-                        enabled: !S.fetching && S.st == 1;
-                        clicked => { S.fetch-formats(); }
-                    }
                 }
-                // Solo reserva la linea cuando hay un titulo; en vacio la
-                // tarjeta de busqueda queda mas compacta.
-                if S.title-line != "": Text {
-                    text: S.title-line;
-                    color: Pal.muted;
-                    font-size: 12px;
-                    min-height: 19px;
-                    overflow: elide;
-                }
+                if S.url != "": LinkBtn { text: T.btn-fetch; tint: Pal.muted; clicked => { S.fetch-formats(); } }
+                if S.url != "": VerticalLayout { alignment: center; Btn { icon-only: true; small: true; icon: "x"; clicked => { S.clear-url(); } } }
+                if S.url == "": LinkBtn { text: T.link-many; clicked => { S.batch-import(); } }
             }
         }
-        Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido en todas las mitades: asi el reparto lo
-            // decide solo el stretch y las columnas quedan alineadas entre filas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                spacing: Theme.gap-sm;
-                alignment: start;
-                CardHead { icon: "layers"; title: T.cat-presets; tint: Pal.c-layers; }
-                FieldLabel { text: T.preset-label; }
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    Select {
-                        select-id: 1;
-                        horizontal-stretch: 1;
-                        options: S.preset-opts;
-                        current <=> S.preset-idx;
-                    }
-                    Btn { kind: "normal"; text: T.preset-apply; clicked => { S.apply-preset(); } }
-                    Btn { kind: "normal"; icon: "check"; text: T.preset-save; clicked => { S.save-preset(); } }
-                    Btn { kind: "normal"; text: T.preset-del; clicked => { S.delete-preset(); } }
-                }
-            }
-        }
-    }
 
-    // ---- Vista previa
-    if S.has-preview: Panel {
-        VerticalLayout {
-            padding: Theme.card-pad;
-            padding-left: Theme.card-pad-x;
-            padding-right: Theme.card-pad-x;
-            CardHead { step: "2"; icon: "preview"; title: T.cat-preview; tint: Pal.c-preview; }
+        // ---- video con su recorte
+        if S.has-preview: Card {
             HorizontalLayout {
-                spacing: 14px;
+                spacing: 16px;
                 Rectangle {
-                    width: Theme.preview-thumb-w;
-                    height: Theme.preview-thumb-h;
+                    width: 178px;
+                    height: 100px;
                     border-radius: Pal.radius-sm;
-                    border-width: 1px;
-                    border-color: Pal.line.with-alpha(Pal.a-border);
-                    background: Pal.input;
                     clip: true;
-                    if S.pv-has-thumb: Image {
-                        source: S.pv-thumb;
-                        image-fit: cover;
-                        width: parent.width;
-                        height: parent.height;
-                    }
+                    background: Pal.input;
+                    if S.pv-has-thumb: Image { width: 100%; height: 100%; source: S.pv-thumb; image-fit: cover; }
                 }
                 VerticalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    Text { text: S.pv-title; color: Pal.text; font-size: Theme.font-preview-title; font-weight: 700; wrap: word-wrap; overflow: elide; max-height: 40px; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-                        for c in S.pv-chips: Chip { text: c; }
+                    horizontal-stretch: 1;
+                    alignment: space-between;
+                    VerticalLayout {
+                        Text { text: S.pv-title; color: Pal.text; font-size: 15px; font-weight: 700; min-height: 24px; overflow: elide; }
+                        Text { text: S.pv-by; color: Pal.muted; font-size: 12px; min-height: 19px; overflow: elide; }
                     }
-                    // Una sola linea con elipsis: las descripciones largas no
-                    // dejan un corte duro y la tarjeta sigue compacta.
-                    Rectangle {
-                        height: Theme.preview-desc-h;
-                        clip: true;
-                        Text {
-                            text: S.pv-desc;
-                            color: Pal.muted;
-                            font-size: 12px;
-                            width: parent.width;
-                            height: parent.height;
-                            wrap: no-wrap;
-                            overflow: elide;
-                            vertical-alignment: center;
+                    VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text { text: T.trim; color: Pal.muted; font-size: 12.5px; vertical-alignment: center; }
+                            Field { width: 74px; centered: true; placeholder: "0:00"; text <=> S.trim-start; edited(t) => { S.trim-edited(); } }
+                            Text { text: T.trim-to; color: Pal.muted; font-size: 12.5px; vertical-alignment: center; }
+                            Field { width: 74px; centered: true; placeholder: S.pv-duration > 0 ? TimeFmt.fmt(S.pv-duration) : "0:00"; text <=> S.trim-end; edited(t) => { S.trim-edited(); } }
+                        }
+                        if S.pv-duration > 0: TrimBar {
+                            total: S.pv-duration;
+                            from <=> S.trim-from;
+                            to <=> S.trim-to;
+                            moved => {
+                                S.trim-start = S.trim-from < 0.5 ? "" : TimeFmt.fmt(S.trim-from);
+                                S.trim-end = S.trim-to > S.pv-duration - 0.5 ? "" : TimeFmt.fmt(S.trim-to);
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    // ---- 2. Salida  |  3. Codificacion
-    HorizontalLayout {
-        spacing: Theme.gap;
-        Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido en todas las mitades: asi el reparto lo
-            // decide solo el stretch y las columnas quedan alineadas entre filas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                spacing: Theme.gap;
-                alignment: start;
-                CardHead { step: S.has-preview ? "3" : "2"; icon: "layers"; title: T.cat-output; tint: Pal.c-layers; }
-                // Dos columnas para que Output & format no alargue la vista:
-                // los cuatro selects caben en dos filas y el modo de
-                // procesado ocupa el ancho completo.
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    FG {
-                        horizontal-stretch: 1;
-                        label: T.field-mode;
-                        Select {
-                            select-id: 2;
-                            options: [T.mode-video, T.mode-audio];
-                            current <=> S.mode-idx;
-                            selected(i) => { S.mode-changed(); }
-                        }
-                    }
-                    FG {
-                        horizontal-stretch: 1;
-                        label: T.field-quality;
-                        Select {
-                            select-id: 3;
-                            best: 1;
-                            options: [T.q-manual, "4K · 2160p", "1440p", "1080p", "720p", "480p", T.q-h264];
-                            current <=> S.quality-idx;
-                            selected(i) => { S.quality-changed(); }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    FG {
-                        horizontal-stretch: 1;
-                        label: T.field-vidfmt;
-                        Select {
-                            select-id: 4;
-                            // Solo marcar la mejor opcion cuando ya hay formatos.
-                            best: S.has-preview ? S.video-best : -1;
-                            enabled: root.is-video;
-                            options: S.video-opts;
-                            current <=> S.video-idx;
-                        }
-                    }
-                    FG {
-                        horizontal-stretch: 1;
-                        label: T.field-audfmt;
-                        Select { select-id: 5; best: S.has-preview ? S.audio-best : -1; options: S.audio-opts; current <=> S.audio-idx; }
-                    }
-                }
-                FG {
-                    label: T.field-encmode;
-                    Select {
-                        select-id: 6;
-                        options: [T.enc-reenc, T.enc-direct];
-                        current <=> S.direct-idx;
-                        selected(i) => { S.mode-changed(); }
-                    }
-                }
-            }
-        }
-        Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido en todas las mitades: asi el reparto lo
-            // decide solo el stretch y las columnas quedan alineadas entre filas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                spacing: Theme.gap;
-                alignment: start;
-                CardHead { step: S.has-preview ? "4" : "3"; icon: "sliders"; title: T.cat-codec; tint: Pal.c-sliders; }
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    FG {
-                        horizontal-stretch: 1;
-                        label: T.field-hw;
-                        Select {
-                            select-id: 7;
-                            enabled: root.is-video && !root.is-direct;
-                            options: S.is-mac ? [T.hw-apple, T.hw-cpu] : [T.hw-nvidia, T.hw-amd, T.hw-intel, T.hw-cpu];
-                            current <=> S.hw-idx;
-                        }
-                    }
-                    FG {
-                        horizontal-stretch: 1;
-                        label: T.field-vcodec;
-                        Select {
-                            select-id: 8;
-                            enabled: root.is-video && !root.is-direct;
-                            options: [T.codec-h264, T.codec-hevc, T.codec-av1, T.codec-vp9];
-                            current <=> S.codec-idx;
-                        }
-                    }
-                }
-                FG {
-                    label: T.field-acodec;
-                    Select {
-                        select-id: 9;
-                        enabled: !root.is-video && !root.is-direct;
-                        options: ["MP3", "AAC", "Opus", T.acodec-ogg, T.acodec-flac, T.acodec-wav];
-                        current <=> S.acodec-idx;
-                    }
-                }
-                VerticalLayout {
-                    spacing: Theme.gap-sm;
-                    CqRow { value: S.cq; }
-                    Slide {
-                        enabled: root.is-video && !root.is-direct;
-                        value <=> S.cq;
-                    }
-                    HorizontalLayout {
-                        Text { text: T.cq-best; color: Pal.muted; font-size: 11px; horizontal-stretch: 1; }
-                        Text { text: T.cq-lite; color: Pal.muted; font-size: 11px; horizontal-alignment: right; }
-                    }
-                }
-            }
-        }
-    }
-
-    // ---- Opciones avanzadas (todo el ancho, plegable). Abiertas usan dos
-    // filas cortas: los cuatro campos juntos y debajo las casillas.
-    Panel {
-        VerticalLayout {
-            padding: Theme.card-pad;
-            padding-left: Theme.card-pad-x;
-            padding-right: Theme.card-pad-x;
-            spacing: Theme.gap-sm;
-            // CardHead normal (misma forma que las demas cabeceras); el
-            // TouchArea de abajo la hace plegable.
-            adv-head := CardHead {
-                padding-bottom: S.adv-open ? 8px : 0px;
+        // ---- mas opciones (plegable)
+        Card {
+            Head {
                 icon: "sliders";
-                title: T.cat-advanced;
-                tint: Pal.c-sliders;
-                Text { text: T.adv-hint; color: Pal.muted; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                Icon { name: "chevron-down"; size: 15px; tint: Pal.muted; }
+                title: T.more-opts;
+                note: S.adv-open ? "" : T.adv-hint;
+                LinkBtn { text: ""; icon: S.adv-open ? "minus" : "chevron-down"; tint: Pal.muted; clicked => { S.adv-open = !S.adv-open; } }
             }
-            if S.adv-open: VerticalLayout {
-                spacing: Theme.gap-lg;
-                HorizontalLayout {
-                    spacing: Theme.gap-lg;
-                    FG { label: T.adv-trim-start; horizontal-stretch: 1; Field { placeholder: "0:00"; text <=> S.trim-start; } }
-                    FG { label: T.adv-trim-end; horizontal-stretch: 1; Field { placeholder: "—"; text <=> S.trim-end; } }
-                    FG {
-                        label: T.adv-bitrate;
-                        horizontal-stretch: 1;
-                        Select {
-                            select-id: 10;
-                            best: 1;
-                            options: [T.adv-bitrate-default, "320 kbps", "256 kbps", "192 kbps", "128 kbps", "96 kbps"];
-                            current <=> S.abitrate-idx;
-                        }
-                    }
-                    FG {
-                        label: T.adv-cookies;
-                        horizontal-stretch: 1;
+            if S.adv-open: HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    spacing: 8px;
+                    alignment: start;
+                    Check { text: T.adv-subs; checked <=> S.subs; }
+                    Check { text: T.adv-subs-embed; checked <=> S.subs-embed; }
+                    Check { text: T.adv-norm; checked <=> S.audio-norm; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    spacing: 8px;
+                    alignment: start;
+                    Check { text: T.adv-embed-thumb; checked <=> S.embed-thumb; }
+                    Check { text: T.adv-embed-meta; checked <=> S.embed-meta; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        FieldLabel { text: T.adv-cookies; vertical-alignment: center; }
                         Select {
                             select-id: 11;
+                            horizontal-stretch: 1;
+                            h: Theme.control-h-sm;
                             options: [T.adv-cookies-none, "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi", T.adv-cookies-file];
                             current <=> S.cookies-idx;
                             selected(i) => { S.test-cookies(); }
                         }
                     }
                 }
-                HorizontalLayout {
-                    spacing: 18px;
-                    alignment: start;
-                    Check { text: T.adv-subs; checked <=> S.subs; }
-                    Check { text: T.adv-subs-embed; checked <=> S.subs-embed; }
-                    Check { text: T.adv-norm; checked <=> S.audio-norm; }
-                }
-                HorizontalLayout {
-                    spacing: 18px;
-                    alignment: start;
-                    Check { text: T.adv-embed-thumb; checked <=> S.embed-thumb; }
-                    Check { text: T.adv-embed-meta; checked <=> S.embed-meta; }
-                }
             }
         }
-        TouchArea {
-            y: 0px;
-            height: Theme.card-pad + adv-head.height;
-            mouse-cursor: pointer;
-            clicked => { S.adv-open = !S.adv-open; }
-        }
+
+        JobList { }
     }
 
-    // ---- Destino  |  Descargar (lado a lado)
-    HorizontalLayout {
-        spacing: Theme.gap;
-        Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido que las demas mitades: columnas alineadas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                spacing: Theme.gap-sm;
-                CardHead { step: S.has-preview ? "5" : "4"; icon: "folder"; title: T.cat-dest; tint: Pal.c-folder; }
-                FieldLabel { text: T.field-folder; }
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    Field {
-                        horizontal-stretch: 1;
-                        placeholder: "...";
-                        text <=> S.out-dir;
-                        edited(t) => { S.out-dir-edited(); }
+    VerticalLayout {
+        width: Theme.side-w;
+        horizontal-stretch: 0;
+        spacing: Theme.gap-card;
+        Side {
+            vertical-stretch: 1;
+            // ---- descargar
+            Card {
+                Head {
+                    icon: "download";
+                    title: T.dl-title;
+                    tint: Pal.c-layers;
+                    LinkBtn {
+                        text: S.quality-idx == 0 && root.is-video ? T.dl-simple : T.dl-formats;
+                        tint: Pal.muted;
+                        clicked => {
+                            if (S.quality-idx == 0 && root.is-video) { S.quality-idx = 1; } else { S.quality-idx = 0; S.mode-idx = 0; }
+                            S.quality-changed();
+                        }
                     }
-                    Btn { kind: "secondary"; icon: "folder"; text: T.btn-choose; clicked => { S.choose-folder(0); } }
                 }
-                Text { text: S.space-hint; color: S.space-low ? Pal.warning : Pal.muted; font-size: 12px; min-height: 16px; }
+                // Formatos concretos
+                if S.quality-idx == 0 && root.is-video: VerticalLayout {
+                    spacing: Theme.gap-md;
+                    FG { label: T.field-vidfmt; Select { select-id: 4; best: S.has-preview ? S.video-best : -1; options: S.video-opts; current <=> S.video-idx; } }
+                    FG { label: T.field-audfmt; Select { select-id: 5; best: S.has-preview ? S.audio-best : -1; options: S.audio-opts; current <=> S.audio-idx; } }
+                }
+                // Calidades: las del video, o todas si aun no hay enlace
+                if S.quality-idx != 0 || !root.is-video: VerticalLayout {
+                    spacing: 2px;
+                    for r in S.qrows: QualityRow {
+                        name: r.idx < 0 ? T.mode-audio : root.names[r.idx];
+                        detail: r.detail;
+                        size: r.size;
+                        active: r.idx < 0 ? !root.is-video : root.is-video && S.quality-idx == r.idx;
+                        clicked => {
+                            if (r.idx < 0) { S.mode-idx = 1; } else { S.mode-idx = 0; S.quality-idx = r.idx; }
+                            S.quality-changed();
+                        }
+                    }
+                    if S.qrows.length == 0: VerticalLayout {
+                        spacing: 2px;
+                        for i in [1, 2, 3, 4, 5]: QualityRow {
+                            name: root.names[i];
+                            active: root.is-video && S.quality-idx == i;
+                            clicked => { S.mode-idx = 0; S.quality-idx = i; }
+                        }
+                        QualityRow { name: T.mode-audio; active: !root.is-video; clicked => { S.mode-idx = 1; } }
+                    }
+                    QualityRow {
+                        name: "H.264";
+                        detail: T.dl-compat;
+                        active: root.is-video && S.quality-idx == 6;
+                        clicked => { S.mode-idx = 0; S.quality-idx = 6; S.quality-changed(); }
+                    }
+                }
             }
-        }
-        Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido que las demas mitades: columnas alineadas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                spacing: Theme.gap;
-                alignment: center;
-                Btn {
-                    height: 40px;
-                    kind: "success";
-                    icon: S.busy ? "spinner" : "play";
-                    icon-spin: S.busy;
-                    text: root.is-direct ? T.btn-download-direct : T.btn-download-reenc;
-                    enabled: S.st == 1 && !S.busy;
-                    clicked => { S.start-download(); }
+            // ---- re-encodear
+            Card {
+                Head {
+                    icon: "refresh";
+                    title: T.re-title;
+                    tint: Pal.c-sliders;
+                    Switch { tint: Pal.c-sliders; checked: !root.direct; toggled => { S.direct-idx = root.direct ? 0 : 1; } }
                 }
                 HorizontalLayout {
-                    spacing: Theme.gap;
-                    Btn { horizontal-stretch: 1; kind: "secondary"; icon: "layers"; text: T.btn-enqueue; enabled: S.st == 1; clicked => { S.enqueue(); } }
-                    Btn { horizontal-stretch: 1; kind: "secondary"; icon: "list-plus"; text: T.btn-batch; enabled: S.st == 1; clicked => { S.batch-import(); } }
-                    if S.is-playlist: Btn { horizontal-stretch: 1; kind: "secondary"; icon: "download"; text: T.btn-playlist; enabled: S.st == 1; clicked => { S.enqueue-playlist(); } }
+                    spacing: 6px;
+                    Select { select-id: 1; horizontal-stretch: 1; options: S.preset-opts; current <=> S.preset-idx; selected(i) => { S.apply-preset(); } }
+                    Btn { icon-only: true; icon: "list-plus"; clicked => { S.save-preset(); } }
+                    if S.preset-idx > 0: Btn { icon-only: true; icon: "x"; clicked => { S.delete-preset(); } }
                 }
+                if root.direct: Text { text: T.re-off; color: Pal.muted; font-size: 12px; wrap: word-wrap; }
+                if !root.direct && root.is-video: VideoCodec { hw-id: 7; with-bitrate: true; bitrate <=> S.abitrate-idx; codec <=> S.codec-idx; hw <=> S.hw-idx; cq <=> S.cq; }
+                if !root.direct && !root.is-video: FG {
+                    label: T.field-acodec;
+                    Seg { options: ["MP3", "AAC", "Opus", "OGG", "FLAC", "WAV"]; current <=> S.acodec-idx; }
+                }
+                if !root.direct && !root.is-video: FG { label: T.adv-bitrate; BitrateSelect { current <=> S.abitrate-idx; } }
             }
+            FolderCard { path: S.out-dir; note: S.space-hint; low: S.space-low; change => { S.choose-folder(0); } }
+        }
+        if S.is-playlist: Btn { height: 36px; kind: "secondary"; icon: "list-plus"; text: T.btn-playlist; enabled: S.st == 1; clicked => { S.enqueue-playlist(); } }
+        GoBtn {
+            text: S.busy ? T.btn-enqueue : root.direct ? T.dl-title : T.go-both;
+            enabled: S.st == 1 && S.url != "";
+            clicked => { S.start-download(); }
         }
     }
 }
 
 // ======================================================================
-//  Archivos locales
+//  Archivo local
 // ======================================================================
-export component LocalView inherits VerticalLayout {
-    spacing: Theme.gap;
+export component LocalView inherits HorizontalLayout {
+    spacing: Theme.gap-card;
     property <bool> is-video: S.local-mode-idx == 0;
     property <bool> is-audio: S.local-mode-idx == 1;
     property <bool> is-gif: S.local-mode-idx == 2;
 
-    // ---- 1. Archivo y opciones  |  2. Codificacion (lado a lado)
-    HorizontalLayout {
-        spacing: Theme.gap;
-        Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido en todas las mitades: asi el reparto lo
-            // decide solo el stretch y las columnas quedan alineadas entre filas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                spacing: Theme.gap-sm;
-                alignment: start;
-                CardHead { step: "1"; icon: "file-video"; title: T.set-local; tint: Pal.c-file; }
-                FieldLabel { text: T.set-local-hint; wrap: word-wrap; }
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    Field {
-                        horizontal-stretch: 1;
-                        read-only: true;
-                        placeholder: "...";
-                        text <=> S.local-file;
-                        border-color: S.local-dragging ? Pal.accent : Pal.line.with-alpha(Pal.a-border);
-                    }
-                    Btn { kind: "secondary"; icon: "folder"; text: T.set-browse; clicked => { S.pick-local(); } }
-                }
-                Text { text: T.set-drop-hint; color: Pal.muted; font-size: 11.5px; }
-                VerticalLayout {
-                    spacing: Theme.gap-lg;
-                    padding-top: 8px;
-                    HorizontalLayout {
-                        spacing: Theme.gap-lg;
-                        FG {
-                            label: T.set-local-type;
-                            horizontal-stretch: 1;
-                            Select {
-                                select-id: 12;
-                                options: [T.mode-video, T.mode-audio, T.mode-gif];
-                                current <=> S.local-mode-idx;
-                            }
-                        }
-                        FG {
-                            label: T.field-acodec;
-                            horizontal-stretch: 1;
-                            Select {
-                                select-id: 13;
-                                enabled: root.is-audio;
-                                options: ["MP3", "AAC", "Opus", T.acodec-ogg, T.acodec-flac, T.acodec-wav];
-                                current <=> S.local-acodec-idx;
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: Theme.gap-lg;
-                        FG { label: T.adv-trim-start; horizontal-stretch: 1; Field { placeholder: "0:00"; text <=> S.local-trim-start; } }
-                        FG { label: T.adv-trim-end; horizontal-stretch: 1; Field { placeholder: "—"; text <=> S.local-trim-end; } }
-                    }
-                    if root.is-gif: HorizontalLayout {
-                        spacing: Theme.gap-lg;
-                        FG { label: T.gif-fps; horizontal-stretch: 1; Field { text <=> S.local-gif-fps; input-type: InputType.number; } }
-                        FG { label: T.gif-width; horizontal-stretch: 1; Field { text <=> S.local-gif-width; input-type: InputType.number; } }
-                    }
-                    Check { text: T.adv-norm; enabled: root.is-audio; checked <=> S.local-audio-norm; }
-                }
-            }
-        }
-        Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido en todas las mitades: asi el reparto lo
-            // decide solo el stretch y las columnas quedan alineadas entre filas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                spacing: Theme.gap;
-                alignment: start;
-                CardHead { step: "2"; icon: "sliders"; title: T.cat-codec; tint: Pal.c-sliders; }
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    FG {
-                        horizontal-stretch: 1;
-                        label: T.field-hw;
-                        Select { select-id: 14; enabled: root.is-video; options: S.is-mac ? [T.hw-apple, T.hw-cpu] : [T.hw-nvidia, T.hw-amd, T.hw-intel, T.hw-cpu]; current <=> S.local-hw-idx; }
-                    }
-                    FG {
-                        horizontal-stretch: 1;
-                        label: T.field-vcodec;
-                        Select { select-id: 15; enabled: root.is-video; options: ["H.264", "HEVC / H.265", "AV1", "VP9"]; current <=> S.local-codec-idx; }
-                    }
-                }
-                VerticalLayout {
-                    spacing: Theme.gap-sm;
-                    CqRow { value: S.local-cq; }
-                    Slide { enabled: root.is-video; value <=> S.local-cq; }
-                }
-            }
-        }
-    }
-
-    // ---- Destino  |  Reencodear (lado a lado)
-    HorizontalLayout {
-        spacing: Theme.gap;
-        Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido que las demas mitades: columnas alineadas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                spacing: Theme.gap-sm;
-                CardHead { step: "3"; icon: "folder"; title: T.cat-dest; tint: Pal.c-folder; }
-                FieldLabel { text: T.field-folder; }
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    Field { horizontal-stretch: 1; placeholder: "..."; text <=> S.local-out-dir; }
-                    Btn { kind: "secondary"; icon: "folder"; text: T.btn-choose; clicked => { S.choose-folder(1); } }
-                }
-            }
-        }
-        Panel {
-            horizontal-stretch: 1;
-            // Mismo minimo y preferido que las demas mitades: columnas alineadas.
-            min-width: 0px;
-            preferred-width: 0px;
-            VerticalLayout {
-                padding: Theme.card-pad;
-                padding-left: Theme.card-pad-x;
-                padding-right: Theme.card-pad-x;
-                alignment: center;
-                Btn {
-                    height: 40px;
-                    kind: "success";
-                    icon: S.busy ? "spinner" : "play";
-                    icon-spin: S.busy;
-                    text: root.is-audio ? T.set-local-to-audio : root.is-gif ? T.set-local-to-gif : T.set-local-go;
-                    enabled: !S.busy;
-                    clicked => { S.reencode-local(); }
-                }
-            }
-        }
-    }
-}
-
-// ======================================================================
-//  Cola
-// ======================================================================
-export component QueueView inherits VerticalLayout {
-    Panel {
-        VerticalLayout {
-            padding: Theme.card-pad;
-            padding-left: Theme.card-pad-x;
-            padding-right: Theme.card-pad-x;
-            spacing: 8px;
-            CardHead {
-                icon: "layers";
-                title: T.cat-queue;
-                tint: Pal.c-layers;
-                Rectangle { horizontal-stretch: 1; }
-                Btn { small: true; text: T.queue-clear; clicked => { S.queue-clear(); } }
-            }
-            if S.queue.length == 0: Text {
-                text: T.queue-empty;
-                color: Pal.muted;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            for q in S.queue: Rectangle {
-                height: 38px;
-                border-radius: Pal.radius-sm;
-                border-width: Pal.brutal ? 2px : 1px;
-                border-color: q.status == 1 ? Pal.accent : Pal.line.with-alpha(Pal.a-border);
-                background: Pal.input.with-alpha(Pal.a-soft);
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 8px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: Theme.gap-lg;
-                    Rectangle {
-                        width: 96px;
-                        // Igual que Chip: recuadro redondeado. Un radio enorme
-                        // (999px) no se recorta a la mitad del alto y sale un ovalo.
-                        border-radius: Pal.brutal ? 2px : 6px;
-                        background: q.status == 2 ? Pal.success : q.status == 3 ? Pal.danger : q.status == 1 ? Pal.accent : Pal.panel-strong;
-                        Text {
-                            text: q.status == 0 ? T.q-pending : q.status == 1 ? T.q-running : q.status == 2 ? T.q-done : T.q-failed;
-                            color: q.status == 0 ? Pal.muted : Pal.on-accent;
-                            font-size: 11.5px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                    Text { text: q.title; color: Pal.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                    HorizontalLayout {
-                        spacing: Theme.gap-sm;
-                        if q.status == 2 && q.output != "": Btn { small: true; icon-only: true; icon: "folder"; clicked => { S.queue-open(q.id); } }
-                        if q.status != 1: Btn { small: true; icon-only: true; icon: "x"; clicked => { S.queue-remove(q.id); } }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ======================================================================
-//  Actividad (progreso + consola)
-// ======================================================================
-export component ActivityCard inherits Panel {
-    // Version flotante (Descargador / Archivos locales): opaca y con boton
-    // para cerrarla. En la pestana Cola va integrada como siempre.
-    in property <bool> floating: false;
-    alpha: root.floating ? Pal.a-solid : Pal.a-panel;
-    // Color del estado del trabajo actual.
-    property <color> st-color: S.current-state == 2 ? Pal.success : S.current-state == 3 ? Pal.danger : Pal.accent;
     VerticalLayout {
-        padding: Theme.card-pad;
-        padding-left: Theme.card-pad-x;
-        padding-right: Theme.card-pad-x;
-        spacing: 8px;
-        CardHead {
-            icon: "play";
-            title: T.cat-activity;
-            tint: Pal.c-terminal;
-            Rectangle { horizontal-stretch: 1; }
-            Btn {
-                small: true;
-                icon: "terminal";
-                text: T.act-details;
-                clicked => { S.modal = 5; }
-            }
-            if S.can-open-folder: Btn { small: true; icon: "folder"; text: T.btn-open-folder; clicked => { S.open-last-folder(); } }
-            Btn { small: true; icon: "hard-drive"; text: T.btn-history; clicked => { S.modal = 4; S.history-opened(); } }
-            // Solo se puede cerrar cuando no hay nada en marcha: asi Cancelar
-            // siempre queda a la vista mientras trabaja.
-            if root.floating && S.current-state != 1: Btn { small: true; icon-only: true; icon: "x"; clicked => { S.act-visible = false; } }
-        }
-        // ---- trabajo actual
-        Rectangle {
-            height: 52px;
-            border-radius: Pal.radius-sm;
-            border-width: Pal.border-w;
-            border-color: Pal.line.with-alpha(Pal.a-border);
-            background: Pal.input.with-alpha(Pal.a-soft);
+        horizontal-stretch: 1;
+        spacing: Theme.gap-card;
+        Panel {
+            vertical-stretch: 0;
+            height: 72px;
+            border: S.local-dragging ? Pal.accent : Pal.line-strong.with-alpha(Pal.a-border);
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 12px;
-                spacing: 12px;
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 32px;
-                        height: 32px;
-                        border-radius: Pal.brutal ? 2px : 16px;
-                        background: root.st-color.with-alpha(0.18);
-                        Icon {
-                            x: (parent.width - 16px) / 2;
-                            y: (parent.height - 16px) / 2;
-                            width: 16px;
-                            height: 16px;
-                            size: 16px;
-                            name: S.current-state == 1 ? "spinner" : S.current-state == 2 ? "check" : S.current-state == 3 ? "error" : "download";
-                            spin: S.current-state == 1;
-                            tint: root.st-color;
-                        }
-                    }
-                }
+                padding-left: Theme.pad;
+                padding-right: Theme.pad;
+                spacing: 14px;
+                Icon { name: "upload"; size: 22px; tint: Pal.accent; }
                 VerticalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
-                    spacing: 2px;
-                    Text {
-                        text: S.current-title != "" ? S.current-title : T.act-idle;
-                        color: Pal.text;
-                        font-size: 13px;
-                        font-weight: 700;
-                        overflow: elide;
-                    }
-                    Text {
-                        text: S.current-state == 0 ? T.act-idle-hint : S.progress-label;
-                        color: Pal.muted;
-                        font-size: 12px;
-                        // Con elide Slint descarta la linea si el alto asignado queda una fraccion
-                        // por debajo del alto de linea (pasaba con Poppins Medium a 12 px): un
-                        // minimo algo mayor que la linea evita que el texto desaparezca.
-                        min-height: 19px;
-                        overflow: elide;
-                    }
+                    Text { text: T.files-drop; color: Pal.text; font-size: 13.5px; font-weight: 700; min-height: 21px; overflow: elide; }
+                    Text { text: T.files-drop-hint; color: Pal.muted; font-size: 12px; min-height: 19px; overflow: elide; }
                 }
-                if S.current-state != 0: Text {
-                    text: Math.round(S.progress * 100) + "%";
-                    color: root.st-color;
-                    font-size: 18px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-                // Cancelar junto a lo que cancela (antes estaba en la barra de
-                // acciones, casi siempre deshabilitado).
-                if S.busy: VerticalLayout {
-                    alignment: center;
-                    Btn { small: true; kind: "danger"; icon: "stop"; text: T.btn-cancel; clicked => { S.cancel(); } }
-                }
+                VerticalLayout { alignment: center; Btn { kind: "secondary"; icon: "folder"; text: T.files-pick; clicked => { S.pick-local(); } } }
             }
         }
-        ProgressBar { value: S.progress; }
-        // ---- ultimos eventos (solo los que hay: sin hueco vacio). El
-        // registro tecnico completo se abre en un modal con "Detalles".
-        if S.events.length > 0: VerticalLayout {
-            spacing: 2px;
-            for l in S.events: HorizontalLayout {
-                spacing: 8px;
-                padding-top: l.level == 5 ? 4px : 1px;
-                VerticalLayout {
-                    alignment: start;
-                    padding-top: 1px;
-                    Icon {
-                        size: 14px;
-                        name: l.level == 2 ? "check" : l.level == 3 ? "warning" : l.level == 5 ? "play" : "info";
-                        tint: l.level == 2 ? Pal.success : l.level == 3 ? Pal.danger : l.level == 5 ? Pal.accent : Pal.muted;
+        if S.local-list.length > 0: Card {
+            Head {
+                title: T.files-title;
+                note: S.local-list.length;
+                LinkBtn { text: T.files-clear; tint: Pal.muted; clicked => { S.local-remove(-1); } }
+            }
+            Rectangle {
+                height: Math.min(5, S.local-list.length) * 34px;
+                VScroll {
+                    x: 0px;
+                    width: parent.width + Theme.pad;
+                    height: parent.height;
+                    rail: Theme.pad;
+                    for f[i] in S.local-list: HorizontalLayout {
+                        height: 34px;
+                        spacing: 10px;
+                        Icon { name: "file-video"; size: 16px; tint: Pal.c-file; }
+                        Text { text: f; color: Pal.text; font-size: 12.5px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                        VerticalLayout { alignment: center; Btn { small: true; icon-only: true; icon: "x"; clicked => { S.local-remove(i); } } }
                     }
                 }
-                Text {
-                    horizontal-stretch: 1;
-                    text: l.text;
-                    wrap: word-wrap;
-                    font-size: 12.5px;
-                    font-weight: l.level == 5 ? 700 : 500;
-                    color: l.level == 3 ? Pal.danger : l.level == 5 ? Pal.text : Pal.text.with-alpha(0.85);
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: T.trim; color: Pal.muted; font-size: 12.5px; vertical-alignment: center; }
+                Field { width: 74px; centered: true; placeholder: "0:00"; text <=> S.local-trim-start; }
+                Text { text: T.trim-to; color: Pal.muted; font-size: 12.5px; vertical-alignment: center; }
+                Field { width: 74px; centered: true; placeholder: "0:00"; text <=> S.local-trim-end; }
+                Rectangle { horizontal-stretch: 1; }
+                if root.is-audio: Check { text: T.adv-norm; checked <=> S.local-audio-norm; }
+            }
+        }
+        JobList { }
+    }
+
+    VerticalLayout {
+        width: Theme.side-w;
+        horizontal-stretch: 0;
+        spacing: Theme.gap-card;
+        Side {
+            vertical-stretch: 1;
+            Card {
+                Head { icon: "refresh"; title: T.conv-title; tint: Pal.c-sliders; }
+                Seg { options: [T.mode-video, T.mode-audio, "GIF"]; current <=> S.local-mode-idx; }
+                if root.is-video: VideoCodec { hw-id: 14; codec <=> S.local-codec-idx; hw <=> S.local-hw-idx; cq <=> S.local-cq; }
+                if root.is-audio: FG {
+                    label: T.field-acodec;
+                    Seg { options: ["MP3", "AAC", "Opus", "OGG", "FLAC", "WAV"]; current <=> S.local-acodec-idx; }
+                }
+                if root.is-gif: HorizontalLayout {
+                    spacing: 12px;
+                    FG { label: T.gif-fps; Field { centered: true; text <=> S.local-gif-fps; input-type: InputType.number; } }
+                    FG { label: T.gif-width; Field { centered: true; text <=> S.local-gif-width; input-type: InputType.number; } }
                 }
             }
+            FolderCard { path: S.local-out-dir; change => { S.choose-folder(1); } }
+        }
+        GoBtn {
+            text: S.busy ? T.btn-enqueue : root.is-audio ? T.set-local-to-audio : root.is-gif ? T.set-local-to-gif : T.set-local-go;
+            enabled: S.st == 1 && S.local-list.length > 0;
+            clicked => { S.reencode-local(); }
         }
     }
 }

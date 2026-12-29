@@ -47,6 +47,15 @@ export global Pal {
     in-out property <float> a-border: 0.36;
     in-out property <color> highlight: #ffffff12;
 
+    // Canto de vidrio (src/glass.rs): paneles (con cristal y solo el canto), pildoras de 34 px y boton grande.
+    in-out property <image> glass;
+    in-out property <image> glass-rim;
+    in-out property <image> glass-pill;
+    in-out property <image> glass-btn;
+    in-out property <float> glass-scale: 1;
+    // Fondo suave con los colores del tema mientras no hay video.
+    in-out property <image> ambient;
+
     // Neo Brutalist: sombras duras en lugar de cristal.
     in-out property <bool> brutal: false;
     in-out property <color> hard-panel: #171717;
@@ -79,6 +88,14 @@ export global Theme {
     out property <length> card-pad-x: 10px;
     out property <length> ctrl-pad-x: 10px;
     out property <length> btn-pad-x: 10px;
+
+    // Rejilla de la ventana: el mismo margen en los cuatro lados, el mismo
+    // hueco entre tarjetas y el mismo relleno dentro de cada una.
+    out property <length> margin: 18px;
+    out property <length> gap-card: Pal.brutal ? 13px : 12px;
+    out property <length> pad: Pal.brutal ? 13px : 16px;
+    out property <length> gap-md: 10px;
+    out property <length> side-w: 344px;
 
     // Vista previa compacta (miniatura 16:9 + dos lineas de descripcion).
     out property <length> preview-thumb-w: 160px;

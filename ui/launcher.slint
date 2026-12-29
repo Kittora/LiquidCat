@@ -1,0 +1,209 @@
+import { Pal, Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { S } from "state.slint";
+import { Icon } from "widgets.slint";
+
+// Barra para pegar el enlace y, con el video ya leido, las acciones rapidas.
+
+component Keys inherits VerticalLayout {
+    in property <string> text;
+    alignment: center;
+    Rectangle {
+        height: 24px;
+        border-radius: Pal.brutal ? 0px : 7px;
+        border-width: 1px;
+        border-color: Pal.text.with-alpha(0.18);
+        HorizontalLayout {
+            padding-left: 9px;
+            padding-right: 9px;
+            Text { text: root.text; color: Pal.muted; font-size: 11.5px; vertical-alignment: center; }
+        }
+    }
+}
+
+component Action inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <string> note;
+    in property <string> keys;
+    in property <color> tint;
+    in property <bool> main;
+    callback clicked();
+    height: 48px;
+    // concentrico con la esquina de la placa
+    border-radius: Pal.brutal ? 0px : 20px;
+    background: ta.has-hover ? Pal.text.with-alpha(0.13) : root.main ? Pal.text.with-alpha(0.08) : transparent;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 14px;
+        Icon { name: root.icon; size: 18px; tint: root.tint; }
+        Text { text: root.text; color: Pal.text; font-size: 14px; vertical-alignment: center; }
+        Text { text: root.note; color: Pal.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Keys { text: root.keys; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Launcher inherits Rectangle {
+    out property <length> w: 640px;
+    out property <length> bar-h: 68px;
+    out property <length> card-h: S.launch-job ? 244px : 352px;
+    property <[string]> names: ["", "4K", "1440p", "1080p", "720p", "480p", "H.264"];
+    public function focus-input() { ti.focus(); }
+
+    // El cristal, el canto y la sombra los pone la placa (src/plate.rs).
+
+    // ---- enlace
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        height: root.bar-h;
+        TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { S.win-drag(); }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 22px;
+            padding-right: 22px;
+            spacing: 12px;
+            VerticalLayout { alignment: center; Image { width: 42px; height: 42px; source: S.logo; image-fit: contain; } }
+            Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                ti := TextInput {
+                    width: parent.width;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    single-line: true;
+                    text <=> S.url;
+                    color: Pal.text;
+                    font-size: 17px;
+                    selection-background-color: Pal.accent.with-alpha(0.45);
+                    selection-foreground-color: Pal.text;
+                    edited => {
+                        S.launch-job = false;
+                        S.has-preview = false;
+                        S.url-edited(self.text);
+                    }
+                    accepted => {
+                        if (S.has-preview && !S.launch-job) { S.quick(0); } else if (!S.has-preview && self.text != "") { S.fetch-formats(); }
+                    }
+                    key-pressed(e) => {
+                        if (e.text == Key.Tab) { S.launch = 2; return accept; }
+                        if (e.text == Key.Escape) {
+                            if (S.url != "") { S.launch-job = false; S.clear-url(); } else if (S.busy) { S.launch = 2; } else { S.win-close(); }
+                            return accept;
+                        }
+                        if (e.modifiers.control && !e.modifiers.alt && S.has-preview && !S.launch-job) {
+                            if (e.text == "m" || e.text == "M") { S.quick(1); return accept; }
+                            if (e.text == "r" || e.text == "R") { S.quick(2); return accept; }
+                        }
+                        // Con Bloq Mayus los atajos llegan en mayuscula.
+                        if (e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift) {
+                            if (e.text == "V") { self.paste(); return accept; }
+                            if (e.text == "C") { self.copy(); return accept; }
+                            if (e.text == "X") { self.cut(); return accept; }
+                            if (e.text == "A") { self.select-all(); return accept; }
+                        }
+                        return reject;
+                    }
+                }
+                if ti.text == "": Text { x: 0px; height: 100%; text: T.link-hint; color: Pal.muted.with-alpha(0.7); font-size: 17px; vertical-alignment: center; }
+            }
+            if S.fetching: Icon { name: "spinner"; spin: true; size: 20px; tint: Pal.accent; }
+            if !S.fetching && S.has-preview: Icon { name: "check"; size: 20px; tint: Pal.success; }
+            if !S.fetching && S.url == "": Keys { text: "Ctrl + V"; }
+        }
+    }
+
+    // ---- video y acciones
+    if S.has-preview: Rectangle {
+        x: 0px;
+        y: root.bar-h;
+        height: root.card-h - root.bar-h;
+        clip: true;
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 12px;
+            alignment: start;
+            HorizontalLayout {
+                height: 80px;
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-bottom: 12px;
+                spacing: 16px;
+                Rectangle {
+                    width: 121px;
+                    border-radius: Pal.radius-sm;
+                    clip: true;
+                    background: Pal.input;
+                    if S.pv-has-thumb: Image { width: 100%; height: 100%; source: S.pv-thumb; image-fit: cover; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: S.pv-title; color: Pal.text; font-size: 14.5px; font-weight: 700; min-height: 23px; overflow: elide; }
+                    Text { text: S.pv-by; color: Pal.muted; font-size: 12px; min-height: 19px; overflow: elide; }
+                }
+            }
+            if !S.launch-job: VerticalLayout {
+                Action {
+                    main: true;
+                    icon: "download";
+                    tint: Pal.c-layers;
+                    text: T.dl-title + (S.quality-idx > 0 ? " " + root.names[S.quality-idx] : "");
+                    note: S.quick-size;
+                    keys: "Enter";
+                    clicked => { S.quick(0); }
+                }
+                Action { icon: "music"; tint: Pal.success; text: T.quick-audio; keys: "Ctrl + M"; clicked => { S.quick(1); } }
+                Action { icon: "refresh"; tint: Pal.c-sliders; text: T.go-both; keys: "Ctrl + R"; clicked => { S.quick(2); } }
+                Action { icon: "expand"; tint: Pal.accent; text: T.quick-all; keys: "Tab"; clicked => { S.launch = 2; } }
+            }
+            // Descarga pedida desde aqui: progreso y salida a la ventana.
+            if S.launch-job: VerticalLayout {
+                Rectangle {
+                    height: 28px;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: S.progress-label != "" ? S.progress-label : T.q-pending;
+                            color: S.current-state == 2 ? Pal.success : S.current-state == 3 ? Pal.danger : S.stage == 1 ? Pal.c-sliders : Pal.c-layers;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    Rectangle {
+                        x: 8px;
+                        y: parent.height - self.height;
+                        width: parent.width - 16px;
+                        height: 5px;
+                        border-radius: 2.5px;
+                        clip: true;
+                        background: Pal.line-strong.with-alpha(0.45);
+                        Rectangle {
+                            x: 0px;
+                            width: parent.width * Math.clamp(S.progress, 0, 1);
+                            background: S.current-state == 2 ? Pal.success : S.current-state == 3 ? Pal.danger : S.stage == 1 ? Pal.c-sliders : Pal.c-layers;
+                            animate width { duration: 180ms; }
+                        }
+                    }
+                }
+                Rectangle { height: 8px; }
+                Action {
+                    icon: S.can-open-folder ? "folder" : "expand";
+                    tint: Pal.accent;
+                    text: S.can-open-folder ? T.btn-open-folder : T.quick-all;
+                    keys: S.can-open-folder ? "" : "Tab";
+                    clicked => { if (S.can-open-folder) { S.open-last-folder(); } else { S.launch = 2; } }
+                }
+            }
+        }
+    }
+}

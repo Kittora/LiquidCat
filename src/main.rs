@@ -9,6 +9,10 @@ mod gpu;
 mod i18n_data;
 mod jobs;
 mod lang;
+mod glass;
+mod launcher;
+#[cfg(windows)]
+mod plate;
 mod media;
 mod notify;
 #[cfg(windows)]
@@ -38,7 +42,12 @@ fn round_window(app: &App) {
     let round: i32 = 2;
     // DWMWA_BORDER_COLOR (34) = DWMWA_COLOR_NONE (0xFFFFFFFE)
     let no_border: u32 = 0xFFFF_FFFE;
+    // DWMWA_SYSTEMBACKDROP_TYPE (38) = DWMSBT_NONE (1). Con el valor automatico
+    // Windows 11 pinta un fondo gris detras de la ventana, que se veia alrededor
+    // del lanzador.
+    let no_backdrop: i32 = 1;
     unsafe {
+        DwmSetWindowAttribute(hwnd, 38, &no_backdrop as *const _ as *const _, std::mem::size_of::<i32>() as u32);
         DwmSetWindowAttribute(hwnd, 33, &round as *const _ as *const _, std::mem::size_of::<i32>() as u32);
         DwmSetWindowAttribute(hwnd, 34, &no_border as *const _ as *const _, std::mem::size_of::<u32>() as u32);
     }
@@ -67,26 +76,22 @@ fn main() {
     cookies::clean_leftovers();
     ui_bridge::load_initial(&core, &app);
     ui_bridge::setup(&core, &app);
+    ui_bridge::dev_url(&app);
     ui_bridge::startup_deps(&core, first_run);
     ui_bridge::check_update(&core);
     // La ventana debe existir antes de pedir el HWND a DWM.
+    launcher::prepare(&app);
     app.show().expect("no se pudo mostrar la ventana");
+    launcher::start(&app, |app| {
+        #[cfg(windows)]
+        round_window(app);
+        themes::refresh_logo(app);
+    });
     // La escala real de la pantalla solo se conoce con la ventana creada.
     themes::refresh_logo(&app);
     #[cfg(windows)]
     {
         notify::ensure_shortcut();
-        round_window(&app);
-        // El handle nativo puede tardar un frame en estar disponible: reintento
-        // una vez ya arrancado el bucle de eventos.
-        let weak = app.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_millis(120), move || {
-            if let Some(app) = weak.upgrade() {
-                round_window(&app);
-                themes::refresh_logo(&app);
-                ui_bridge::fit_window(&app);
-            }
-        });
         // Con la ventana ya dibujada un rato, este modo de dibujo sirve.
         if let Some(state) = render_state.clone() {
             slint::Timer::single_shot(std::time::Duration::from_secs(3), move || render::confirm(&state));

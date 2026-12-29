@@ -97,18 +97,43 @@ export component Icon inherits Rectangle {
 }
 
 // ---------------------------------------------------------------- Panel de cristal
+// Canto de Liquid Glass alrededor de su padre (con la sombra por fuera). La
+// textura se reparte en nueve piezas a su resolucion real: con el nine-slice de
+// Slint los bordes se ampliaban con la escala de la pantalla y salian borrosos.
+export component Glass inherits Rectangle {
+    in property <image> source: Pal.glass;
+    property <length> m: 14px;
+    property <int> c: (root.source.width - 4) / 2;
+    property <length> cl: root.c * 1px / Pal.glass-scale;
+    // Sin `if` en cada pieza: Slint copia el componente en cada uso y las
+    // piezas condicionales multiplicaban por diez el tiempo de compilar.
+    visible: !Pal.brutal;
+    Image { x: -root.m; y: -root.m; width: root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: 0; source-clip-y: 0; source-clip-width: root.c; source-clip-height: root.c; }
+    Image { x: root.cl - root.m; y: -root.m; width: root.width + 2 * root.m - 2 * root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 1; source-clip-y: 0; source-clip-width: 2; source-clip-height: root.c; }
+    Image { x: root.width + root.m - root.cl; y: -root.m; width: root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 4; source-clip-y: 0; source-clip-width: root.c; source-clip-height: root.c; }
+    Image { x: -root.m; y: root.cl - root.m; width: root.cl; height: root.height + 2 * root.m - 2 * root.cl; source: root.source; image-fit: fill; source-clip-x: 0; source-clip-y: root.c + 1; source-clip-width: root.c; source-clip-height: 2; }
+    Image { x: root.width + root.m - root.cl; y: root.cl - root.m; width: root.cl; height: root.height + 2 * root.m - 2 * root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 4; source-clip-y: root.c + 1; source-clip-width: root.c; source-clip-height: 2; }
+    Image { x: -root.m; y: root.height + root.m - root.cl; width: root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: 0; source-clip-y: root.c + 4; source-clip-width: root.c; source-clip-height: root.c; }
+    Image { x: root.cl - root.m; y: root.height + root.m - root.cl; width: root.width + 2 * root.m - 2 * root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 1; source-clip-y: root.c + 4; source-clip-width: 2; source-clip-height: root.c; }
+    Image { x: root.width + root.m - root.cl; y: root.height + root.m - root.cl; width: root.cl; height: root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 4; source-clip-y: root.c + 4; source-clip-width: root.c; source-clip-height: root.c; }
+    Image { x: root.cl - root.m; y: root.cl - root.m; width: root.width + 2 * root.m - 2 * root.cl; height: root.height + 2 * root.m - 2 * root.cl; source: root.source; image-fit: fill; source-clip-x: root.c + 1; source-clip-y: root.c + 1; source-clip-width: 2; source-clip-height: 2; }
+}
+
 export component Panel inherits Rectangle {
     in property <float> alpha: Pal.a-panel;
     in property <color> base: Pal.panel;
     in property <length> r: Pal.radius;
     in property <color> border: Pal.line-strong.with-alpha(Pal.a-border);
-    background: base.with-alpha(alpha);
+    // Los modales son casi opacos: fondo normal y solo el canto de vidrio.
+    property <bool> clear: !Pal.brutal && root.alpha < 0.9;
+    background: root.clear ? transparent : base.with-alpha(alpha);
     border-radius: r;
-    // Material 3: las tarjetas son superficies tonales, sin contorno.
-    border-width: Pal.material ? 0px : Pal.border-w;
+    // El contorno lo pone el canto de vidrio.
+    border-width: Pal.brutal ? Pal.border-w : 0px;
     border-color: border;
-    // Reflejo superior (sheen) propio del liquid glass.
-    Rectangle {
+    Glass { source: root.clear ? Pal.glass : Pal.glass-rim; }
+    // Reflejo superior (sheen), muy leve: el vidrio de verdad no es lechoso.
+    if !root.clear: Rectangle {
         border-radius: root.r;
         background: @linear-gradient(180deg, Pal.highlight 0%, #ffffff00 38%);
     }
@@ -130,6 +155,7 @@ export component Btn inherits Rectangle {
     in property <bool> small: false;
     in property <bool> icon-only: false;
     in property <bool> icon-spin: false;
+    in property <bool> big: false;
     callback clicked();
 
     property <bool> solid: kind == "primary" || kind == "success" || kind == "danger";
@@ -148,8 +174,8 @@ export component Btn inherits Rectangle {
     min-width: icon-only ? Theme.control-h : 0px;
     // Material 3: pildora; el hover y la pulsacion aclaran el relleno (la
     // "capa de estado") en vez de colorear el borde.
-    border-radius: Pal.material ? self.height / 2 : Pal.radius-sm;
-    border-width: Pal.material ? 0px : Pal.border-w;
+    border-radius: Pal.material || (root.big && !Pal.brutal) ? self.height / 2 : Pal.radius-sm;
+    border-width: Pal.material || (root.big && !Pal.brutal) ? 0px : Pal.border-w;
     background: !root.enabled ? fill : Pal.material ? (ta.pressed ? fill.brighter(0.16) : ta.has-hover ? fill.brighter(0.08) : fill) : ta.pressed ? fill.darker(0.12) : fill;
     border-color: !enabled ? Pal.line.with-alpha(Pal.a-border * 0.6) : (ta.has-hover ? Pal.accent : solid ? fill : Pal.line-strong.with-alpha(Math.min(1.0, Pal.a-border + 0.14)));
     animate background { duration: 120ms; }
@@ -172,7 +198,7 @@ export component Btn inherits Rectangle {
             text: root.text;
             color: root.fg;
             font-weight: 700;
-            font-size: Theme.font-btn;
+            font-size: root.big ? 15px : Theme.font-btn;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -191,6 +217,11 @@ export component Field inherits Rectangle {
     in property <bool> read-only: false;
     in property <bool> enabled: true;
     in property <InputType> input-type: InputType.text;
+    // Sin caja propia (la tarjeta ya hace de campo) / texto centrado.
+    in property <bool> bare: false;
+    in property <bool> centered: false;
+    property <length> inset: root.bare ? 0px : 10px;
+    property <TextHorizontalAlignment> align: root.centered ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
     out property <bool> has-focus: ti.has-focus;
     callback edited(string);
     callback accepted(string);
@@ -203,8 +234,8 @@ export component Field inherits Rectangle {
     // desplegable, y contorno de 2 px en el
     // color primario al enfocar.
     border-radius: Pal.radius-sm;
-    border-width: Pal.material && ti.has-focus ? 2px : Pal.border-w;
-    background: Pal.material ? transparent : root.enabled ? Pal.input.with-alpha(Pal.a-soft) : Pal.input.with-alpha(Pal.a-soft * 0.55);
+    border-width: root.bare ? 0px : Pal.material && ti.has-focus ? 2px : Pal.border-w;
+    background: Pal.material || root.bare ? transparent : root.enabled ? Pal.input.with-alpha(Pal.a-soft) : Pal.input.with-alpha(Pal.a-soft * 0.55);
     border-color: ti.has-focus ? Pal.accent : Pal.material ? (root.enabled ? Pal.line-strong : Pal.line) : root.enabled ? Pal.line.with-alpha(Pal.a-border) : Pal.line.with-alpha(Pal.a-border * 0.55);
     animate border-color { duration: 120ms; }
     clip: true;
@@ -213,9 +244,9 @@ export component Field inherits Rectangle {
     // recortada y se mueve en horizontal para que el cursor siempre se vea
     // (al seleccionar todo, con Fin o con las flechas se llega al final).
     Rectangle {
-        x: 10px;
+        x: root.inset;
         y: 0px;
-        width: parent.width - 20px;
+        width: parent.width - 2 * root.inset;
         height: parent.height;
         clip: true;
         ti := TextInput {
@@ -225,10 +256,11 @@ export component Field inherits Rectangle {
             width: Math.max(parent.width - 2px, self.preferred-width);
             height: parent.height;
             vertical-alignment: center;
+            horizontal-alignment: root.align;
             // Sin foco, el texto lo pinta la copia con "…" de abajo (un TextInput
             // solo puede cortar en seco). Con foco se ve completo para editar.
             color: !self.has-focus && self.text != "" ? transparent : root.enabled ? Pal.text : Pal.muted.with-alpha(0.75);
-            font-size: Theme.font-body;
+            font-size: root.bare ? 14px : Theme.font-body;
             single-line: true;
             read-only: root.read-only;
             enabled: root.enabled;
@@ -261,27 +293,29 @@ export component Field inherits Rectangle {
     // rutas largas terminan en "…" en vez de cortarse). No recibe clics: pasan
     // al TextInput de debajo.
     if !ti.has-focus && ti.text != "": Text {
-        x: 10px;
+        x: root.inset;
         y: 0px;
-        width: parent.width - 20px;
+        width: parent.width - 2 * root.inset;
         height: parent.height;
         z: 1;
         text: ti.text;
         color: root.enabled ? Pal.text : Pal.muted.with-alpha(0.75);
-        font-size: Theme.font-body;
+        font-size: root.bare ? 14px : Theme.font-body;
         vertical-alignment: center;
+        horizontal-alignment: root.align;
         overflow: elide;
     }
     if ti.text == "": Text {
-        x: 10px;
+        x: root.inset;
         y: 0px;
-        width: parent.width - 20px;
+        width: parent.width - 2 * root.inset;
         height: parent.height;
         z: 1;
         text: root.placeholder;
         color: Pal.muted.with-alpha(root.enabled ? 0.65 : 0.4);
-        font-size: Theme.font-body;
+        font-size: root.bare ? 14px : Theme.font-body;
         vertical-alignment: center;
+        horizontal-alignment: root.align;
         overflow: elide;
     }
 }
@@ -404,6 +438,7 @@ export component Slide inherits Rectangle {
     in property <int> minimum: 0;
     in property <int> maximum: 51;
     in property <bool> enabled: true;
+    in property <color> tint: Pal.accent;
     callback changed(int);
     height: 24px;
     property <float> frac: (root.value - root.minimum) / (root.maximum - root.minimum);
@@ -430,7 +465,7 @@ export component Slide inherits Rectangle {
             width: 7px + (root.width - 14px) * root.frac;
             height: parent.height;
             border-radius: 2px;
-            background: root.enabled ? Pal.accent : Pal.muted.with-alpha(0.55);
+            background: root.enabled ? root.tint : Pal.muted.with-alpha(0.55);
         }
     }
     Rectangle {
@@ -439,7 +474,7 @@ export component Slide inherits Rectangle {
         width: 14px;
         height: 14px;
         border-radius: 7px;
-        background: root.enabled ? Pal.accent : Pal.muted.with-alpha(0.6);
+        background: root.enabled ? root.tint : Pal.muted.with-alpha(0.6);
         // Material 3: pulgar macizo, sin aro.
         border-width: Pal.material ? 0px : 3px;
         border-color: root.enabled ? Pal.panel : Pal.panel.with-alpha(0.7);
@@ -530,6 +565,7 @@ export component VScroll inherits Rectangle {
         }
     }
     fl := Flickable {
+        x: 0px;
         width: parent.width - root.rail;
         // El Flickable debe ocupar exactamente el viewport. Sin altura propia
         // puede crecer con el contenido y su zona de entrada invade el pie de
@@ -648,5 +684,147 @@ export component Chip inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         Text { text: root.text; color: root.fg; font-size: Theme.font-label; vertical-alignment: center; }
+    }
+}
+
+// ---------------------------------------------------------------- Selector por segmentos
+// Todos los segmentos miden lo mismo y el texto va centrado en cada uno.
+export component Seg inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> current;
+    in property <color> tint: Pal.c-sliders;
+    in property <color> on-tint: Pal.on-accent;
+    // Pildora con canto de vidrio (cabecera).
+    in property <bool> glass: false;
+    callback selected(int);
+    property <length> inset: 3px + (Pal.brutal ? Pal.border-w : 0px);
+    property <length> cell: (root.width - 2 * root.inset) / Math.max(1, root.options.length);
+    height: 34px;
+    min-width: 0px;
+    border-radius: Pal.material || (root.glass && !Pal.brutal) ? self.height / 2 : Pal.radius-sm + 2px;
+    border-width: Pal.brutal ? Pal.border-w : 0px;
+    border-color: Pal.line;
+    background: root.glass && !Pal.brutal ? transparent : Pal.input.with-alpha(Pal.a-soft);
+    if root.glass: Glass { source: Pal.glass-pill; }
+    Rectangle {
+        x: root.inset + root.current * root.cell;
+        y: root.inset;
+        width: root.cell;
+        height: root.height - 2 * root.inset;
+        border-radius: Pal.material || (root.glass && !Pal.brutal) ? self.height / 2 : Pal.radius-sm;
+        background: root.tint;
+        animate x { duration: 180ms; easing: ease-out; }
+    }
+    for o[i] in root.options: Text {
+        x: root.inset + i * root.cell;
+        y: 0px;
+        width: root.cell;
+        height: root.height;
+        text: o;
+        color: i == root.current ? root.on-tint : ta.has-hover ? Pal.text : Pal.muted;
+        font-size: 12.5px;
+        font-weight: i == root.current ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        ta := TouchArea { mouse-cursor: pointer; clicked => { root.current = i; root.selected(i); } }
+    }
+}
+
+// ---------------------------------------------------------------- Interruptor
+export component Switch inherits VerticalLayout {
+    in property <bool> checked;
+    in property <color> tint: Pal.accent;
+    callback toggled();
+    alignment: center;
+    horizontal-stretch: 0;
+    Rectangle {
+        width: 38px;
+        height: 22px;
+        border-radius: Pal.brutal ? 0px : 11px;
+        border-width: Pal.brutal ? 2px : 0px;
+        border-color: Pal.line;
+        background: root.checked ? root.tint : Pal.line-strong;
+        animate background { duration: 140ms; }
+        Rectangle {
+            x: root.checked ? parent.width - self.width - 4px : 4px;
+            y: 4px;
+            width: 14px;
+            height: 14px;
+            border-radius: Pal.brutal ? 0px : 7px;
+            background: root.checked ? Pal.on-accent : Pal.text;
+            animate x { duration: 140ms; easing: ease-out; }
+        }
+        TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+    }
+}
+
+// ---------------------------------------------------------------- Accion en texto
+export component LinkBtn inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <color> tint: Pal.accent;
+    callback clicked();
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        alignment: center;
+        if root.icon != "": Icon { name: root.icon; size: 16px; tint: ta.has-hover ? Pal.text : root.tint; }
+        if root.text != "": Text {
+            text: root.text;
+            color: ta.has-hover ? Pal.text : root.tint;
+            font-size: 12.5px;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// ---------------------------------------------------------------- Recorte
+export global TimeFmt {
+    pure function two(n: int) -> string { return n < 10 ? "0" + n : n; }
+    public pure function fmt(secs: float) -> string {
+        let t = Math.round(secs);
+        let h = Math.floor(t / 3600);
+        let m = Math.floor(Math.mod(t, 3600) / 60);
+        return h > 0 ? h + ":" + two(m) + ":" + two(Math.mod(t, 60)) : m + ":" + two(Math.mod(t, 60));
+    }
+}
+
+// Dos tiradores sobre la duracion del video.
+export component TrimBar inherits Rectangle {
+    in property <float> total: 1;
+    in-out property <float> from;
+    in-out property <float> to;
+    callback moved();
+    property <length> span: self.width - 14px;
+    property <length> x0: root.span * Math.clamp(root.from / root.total, 0, 1);
+    property <length> x1: root.span * Math.clamp(root.to / root.total, 0, 1);
+    property <bool> on-end;
+    height: 18px;
+    function drag(mx: length) {
+        let v = Math.clamp((mx - 7px) / root.span, 0, 1) * root.total;
+        if (root.on-end) { root.to = Math.max(v, root.from + 1); } else { root.from = Math.max(0, Math.min(v, root.to - 1)); }
+        root.moved();
+    }
+    Rectangle { y: (parent.height - self.height) / 2; height: 5px; border-radius: 2.5px; background: Pal.line-strong.with-alpha(0.6); }
+    Rectangle { x: root.x0 + 7px; y: (parent.height - self.height) / 2; width: root.x1 - root.x0; height: 5px; background: Pal.accent; }
+    for px in [root.x0, root.x1]: Rectangle {
+        x: px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: Pal.brutal ? 0px : 7px;
+        background: Pal.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: ew-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.on-end = Math.abs((self.mouse-x - 7px - root.x1) / 1px) < Math.abs((self.mouse-x - 7px - root.x0) / 1px)
+                    || (root.x0 == root.x1 && self.mouse-x - 7px > root.x1);
+                root.drag(self.mouse-x);
+            }
+        }
+        moved => { if (self.pressed) { root.drag(self.mouse-x); } }
     }
 }

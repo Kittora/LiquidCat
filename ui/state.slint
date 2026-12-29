@@ -1,7 +1,9 @@
 // Estado y callbacks compartidos entre la interfaz y el backend en Rust.
 
 export struct LogLine { text: string, level: int }          // 0 normal, 1 comando, 2 ok, 3 error, 4 info
-export struct QItem { id: int, title: string, status: int, output: string }   // 0 espera, 1 procesando, 2 listo, 3 fallo
+export struct QItem { id: int, title: string, status: int, output: string, note: string, detail: string, kind: int, thumb: image, has-thumb: bool }   // 0 espera, 1 procesando, 2 listo, 3 fallo
+// Fila de calidad: idx es la posicion en quality-idx, o -1 para solo audio.
+export struct QRow { idx: int, detail: string, size: string }
 export struct HItem { name: string, path: string, meta: string, thumb: image, has-thumb: bool }
 export struct DepInfo { key: string, name: string, installed: bool, version: string, path: string }
 export struct ThemeEntry { id: string, name: string, c1: color, c2: color, c3: color }
@@ -34,9 +36,8 @@ export global S {
     callback check-updates();
     in-out property <string> current-title;
     in-out property <int> current-state: 0;
-    // Tarjeta flotante de Actividad (Descargador / Archivos locales): aparece al
-    // empezar un trabajo y Rust la oculta unos segundos despues de terminar.
-    in-out property <bool> act-visible: false;
+    // Etapa: 0 descargando, 1 convirtiendo.
+    in-out property <int> stage: 0;
     in-out property <[string]> lang-names;
     in-out property <[string]> lang-codes;
     in-out property <int> lang-idx: 0;
@@ -53,6 +54,18 @@ export global S {
     in-out property <string> gpu: "cpu";
 
     // ---- fondo dinamico (miniatura difuminada)
+    in-out property <image> bg-image;
+    in-out property <bool> bg-on: false;
+    in-out property <bool> pref-tint: true;
+
+    // ---- lanzador: 0 barra, 1 barra con el video y las acciones, 2 ventana
+    in-out property <int> launch: 0;
+    in-out property <bool> can-launch: false;
+    in-out property <bool> pref-launcher: true;
+    // Se pidio una descarga desde el lanzador: se ve su progreso ahi mismo.
+    in-out property <bool> launch-job: false;
+    in-out property <string> quick-size;
+    callback quick(int);
 
     // ---- descargador
     in-out property <string> url;
@@ -66,9 +79,16 @@ export global S {
     in-out property <[string]> pv-chips;
     in-out property <image> pv-thumb;
     in-out property <bool> pv-has-thumb: false;
+    in-out property <string> pv-by;
+    in-out property <float> pv-duration: 0;
+    in-out property <[QRow]> qrows;
+    // Recorte en segundos (los tiradores); el texto manda en la descarga.
+    in-out property <float> trim-from: 0;
+    in-out property <float> trim-to: 0;
+    callback trim-edited();
 
     in-out property <int> mode-idx: 0;
-    in-out property <int> quality-idx: 0;
+    in-out property <int> quality-idx: 1;
     in-out property <[string]> video-opts;
     in-out property <int> video-idx: 0;
     in-out property <[string]> audio-opts;
@@ -99,6 +119,8 @@ export global S {
 
     // ---- archivos locales
     in-out property <string> local-file;
+    in-out property <[string]> local-list;
+    callback local-remove(int);                // -1 quita todos
     in-out property <int> local-mode-idx: 0;      // 0 video, 1 audio, 2 gif
     in-out property <int> local-acodec-idx: 0;
     in-out property <int> local-hw-idx: 3;
@@ -125,6 +147,7 @@ export global S {
     // ---- cola e historial
     in-out property <[QItem]> queue;
     in-out property <int> queue-active: 0;
+    in-out property <string> pending-text;
     in-out property <[HItem]> history;
 
     // ---- ajustes
@@ -191,7 +214,8 @@ export global S {
     callback start-download();
     callback enqueue();
     callback enqueue-playlist();
-    callback cancel();
+    callback cancel();                         // todo, tambien lo pendiente
+    callback cancel-current();
     callback choose-folder(int);               // 0 descargas, 1 locales
     callback out-dir-edited();
     callback pick-local();

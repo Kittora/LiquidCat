@@ -148,7 +148,7 @@ fn theme_icon_png(id: &str) -> &'static [u8] {
 }
 
 /// Lado del recuadro del logo en la cabecera, en px logicos (ver app.slint).
-const LOGO_PX: f32 = 46.0;
+const LOGO_PX: f32 = 42.0;
 
 /// Slint reduce las imagenes con un filtro bilineal sin mipmaps: pasar de
 /// 256 px a 46 dejaba el contorno en dientes de sierra. Se entrega ya reducida
@@ -338,25 +338,25 @@ pub fn apply(app: &App, id: &str) {
         p.set_a_border(1.0);
         p.set_highlight(Color::from_argb_u8(0, 255, 255, 255));
     } else if material {
-        // Material 3: superficies solidas (sin cristal) y esquinas grandes en
-        // las tarjetas (24 px, entre "large" y "extra large").
+        // Material 3: controles solidos y esquinas grandes en las tarjetas
+        // (24 px, entre "large" y "extra large"), que son de vidrio.
         p.set_radius(24.0);
         p.set_radius_sm(12.0);
         p.set_border_w(1.0);
-        p.set_a_panel(1.0);
+        p.set_a_panel(0.72);
         p.set_a_soft(1.0);
         p.set_a_strong(1.0);
         p.set_a_solid(1.0);
         p.set_a_border(1.0);
-        p.set_highlight(Color::from_argb_u8(0, 255, 255, 255));
+        p.set_highlight(Color::from_argb_u8(10, 255, 255, 255));
     } else {
-        p.set_radius(12.0);
-        p.set_radius_sm(8.0);
+        p.set_radius(18.0);
+        p.set_radius_sm(10.0);
         p.set_border_w(1.0);
         p.set_a_panel(0.62);
         p.set_a_soft(0.46);
-        p.set_a_strong(0.88);
-        p.set_a_solid(0.96);
+        p.set_a_strong(0.97);
+        p.set_a_solid(0.98);
         p.set_a_border(0.36);
         p.set_highlight(Color::from_argb_u8(18, 255, 255, 255));
     }
@@ -369,6 +369,33 @@ pub fn apply(app: &App, id: &str) {
 const SMALL_ICON_PX: u32 = 32;
 const BIG_ICON_PX: u32 = 64;
 
+/// Canto de vidrio y fondo suave del tema actual, a la escala de la pantalla.
+fn refresh_glass(app: &App) {
+    let p = app.global::<Pal>();
+    if p.get_brutal() {
+        return;
+    }
+    let (scale, r, bg) = (app.window().scale_factor(), p.get_radius(), p.get_bg());
+    let light = bg.red() as u32 + bg.green() as u32 + bg.blue() as u32 > 3 * 140;
+    p.set_glass_scale(scale);
+    let make = |radius: f32, inner: f32, curve: f32, fill: Option<f32>| {
+        let fill = fill.map(|a| (p.get_panel(), a));
+        crate::glass::plate(crate::glass::Shape { radius, inner, curve, fill }, scale, light)
+    };
+    // La curva continua necesita algo mas de radio para verse igual de redonda.
+    // Tope: los paneles mas bajos miden 52 px y sus esquinas no deben encimarse.
+    let wide = (r * 1.25).min(23.0);
+    p.set_glass(make(wide, wide + 2.0, 2.6, Some(p.get_a_panel())));
+    p.set_glass_rim(make(r, r + 2.0, 2.0, None));
+    p.set_glass_pill(make(17.0, 17.0, 2.0, Some(0.55)));
+    p.set_glass_btn(make(23.0, 23.0, 2.0, None));
+    p.set_ambient(crate::glass::ambient(
+        bg,
+        // (la barra solo ve la franja del centro)
+        &[(p.get_accent(), 0.20, 0.30, 0.26), (p.get_c_layers(), 0.80, 0.42, 0.28), (p.get_c_sliders(), 1.0, 1.05, 0.24), (p.get_c_file(), 0.0, 1.0, 0.26)],
+    ));
+}
+
 /// Vuelve a generar el logo para el tema y la escala actuales (al cambiar de
 /// tema, al mostrar la ventana y al moverla a una pantalla con otro DPI), y
 /// el icono de la ventana / barra de tareas con el mismo gato.
@@ -377,5 +404,6 @@ pub fn refresh_logo(app: &App) {
     let id = find(&s.get_theme()).id;
     let px = (LOGO_PX * app.window().scale_factor()).round().max(1.0) as u32;
     s.set_logo(theme_icon(id, px));
+    refresh_glass(app);
     set_window_icons(app, id);
 }
