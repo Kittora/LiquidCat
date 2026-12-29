@@ -4,7 +4,7 @@ members = ["crates/plate"]
 
 [package]
 name = "liquidcat"
-version = "0.4.7"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.88"
 description = "LiquidCat — descargador y convertidor de medios (yt-dlp + ffmpeg), nativo en Rust"

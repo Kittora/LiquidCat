@@ -47,6 +47,8 @@ It is written in **Rust** with a **Slint** interface drawn on the GPU by Skia: a
 ### Download
 
 - Download video or audio from any site supported by yt-dlp
+- Quick launcher on Windows: a small bar that opens first and grows into the full window
+- Keeps the original streams when they already match the format you picked, so nothing is converted without need
 - Batch import: paste many links at once or load them from a `.txt`
 - Choose format, resolution and quality, with the best option highlighted
 - Include subtitles, thumbnails and metadata
@@ -57,6 +59,7 @@ It is written in **Rust** with a **Slint** interface drawn on the GPU by Skia: a
 
 ### Convert
 
+- Save video as MP4, MKV, MOV or WebM, with H.264, H.265, AV1, ProRes or DNxHR depending on the container
 - Convert to MP3, M4A, FLAC, WAV, AAC, Opus or Ogg, or make a GIF
 - Re-encode local video and audio files (pick or drag several at once)
 - Hardware encoding with NVENC, AMF, Intel Quick Sync, VAAPI or VideoToolbox, detected automatically, with a CPU fallback
@@ -92,22 +95,21 @@ It is written in **Rust** with a **Slint** interface drawn on the GPU by Skia: a
 
 <div align="center">
 
-<!-- Screenshots captured at 1060 px wide (LiquidCat 0.4.6, Catppuccin Mocha). -->
+<!-- LiquidCat 0.5.0. Video in the screenshots: Big Buck Bunny, (c) Blender Foundation, CC BY 3.0. -->
 
-| Downloader | Local files |
-|:---:|:---:|
-| <img src="assets/readme/downloader.png" alt="LiquidCat downloader with a video preview" width="680"> | <img src="assets/readme/converter.png" alt="LiquidCat local files with the floating Activity card" width="680"> |
-| Paste a link to see a preview, pick the format and download. | Convert several files at once and follow them in the floating Activity card. |
+<img src="assets/readme/window.png" alt="LiquidCat main window with Download and Re-encode side by side" width="860">
 
-| Queue & activity | Settings |
-|:---:|:---:|
-| <img src="assets/readme/queue-history.png" alt="LiquidCat queue and activity" width="680"> | <img src="assets/readme/settings.png" alt="LiquidCat settings with themes" width="680"> |
-| Follow active jobs and revisit completed work. | 15 themes, 6 languages, dependencies and update checks. |
+**Everything in one window:** what the site offers on one side, what you want to keep on the other.
 
-| Credits |
-|:---:|
-| <img src="assets/readme/credits.png" alt="LiquidCat credits" width="680"> |
-| The people and open-source projects behind LiquidCat. |
+<img src="assets/readme/launcher.png" alt="LiquidCat quick launcher with a pasted link" width="560">
+
+**Quick launcher (Windows):** paste a link, press Enter, done. Tab opens the full window.
+
+| Latte | Gruvbox | Neo Brutalist |
+|:---:|:---:|:---:|
+| <img src="assets/readme/theme-latte.png" alt="LiquidCat with the Latte theme" width="280"> | <img src="assets/readme/theme-gruvbox.png" alt="LiquidCat with the Gruvbox theme" width="280"> | <img src="assets/readme/theme-neo-brutalist.png" alt="LiquidCat with the Neo Brutalist theme" width="280"> |
+
+<sub>Video in the screenshots: Big Buck Bunny, © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)</sub>
 
 </div>
 
@@ -185,6 +187,8 @@ Open the finished file or its destination folder
 - [x] Additional application languages (PT, FR, DE, IT)
 - [x] Linux and macOS builds (experimental)
 - [x] Material 3 theme and system accent color
+- [x] Liquid Glass interface and quick launcher
+- [x] MKV, MOV, ProRes and DNxHR output
 - [ ] Linux and macOS testing on real hardware
 - [ ] Expanded accessibility and keyboard navigation
 

@@ -4,7 +4,7 @@ name: Build Windows
 # o a mano desde la pestaña "Actions" -> "Build Windows" -> "Run workflow".
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, "build/**"]
   workflow_dispatch:
 
 # Solo leer el codigo: la compilacion no necesita nada mas.
@@ -23,6 +23,9 @@ jobs:
 
       - name: Compilar (release)
         run: cargo build --release --locked
+
+      - name: Pruebas
+        run: cargo test --release --locked
 
       - name: Clippy
         run: cargo clippy --all-targets
