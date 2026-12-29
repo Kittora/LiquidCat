@@ -11,6 +11,7 @@ mod jobs;
 mod lang;
 mod glass;
 mod launcher;
+mod output;
 #[cfg(windows)]
 mod plate;
 mod media;

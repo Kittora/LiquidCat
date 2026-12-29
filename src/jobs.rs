@@ -4,6 +4,7 @@ use crate::cookies;
 use crate::core::{Core, Job};
 use crate::lang::{tr, trf};
 use crate::media;
+use crate::output::{self, VideoOut};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,7 +31,8 @@ pub struct Payload {
     pub audio_norm: bool,
     pub out_dir: Option<String>,
     pub vendor: String,
-    pub codec: String,
+    #[serde(default)]
+    pub video: VideoOut,
     pub cq: i32,
     pub trim_start: String,
     pub trim_end: String,
@@ -60,7 +62,7 @@ pub struct LocalPayload {
     pub audio_codec: String,
     pub audio_norm: bool,
     pub vendor: String,
-    pub codec: String,
+    pub video: VideoOut,
     pub cq: i32,
     pub trim_start: String,
     pub trim_end: String,
@@ -353,9 +355,6 @@ pub fn enqueue_local(core: &Arc<Core>, payload: LocalPayload) -> i32 {
 /// Resumen de un trabajo para la lista: (detalle, tipo, miniatura). Tipo: 0 solo
 /// descarga, 1 descarga y conversion, 2 archivo local.
 pub fn describe(task: &Task) -> (String, i32, String) {
-    fn vcodec(c: &str) -> &'static str {
-        match c { "hevc" => "H.265", "av1" => "AV1", "vp9" => "VP9", _ => "H.264" }
-    }
     match task {
         Task::Download(p) => {
             let mut parts = Vec::new();
@@ -363,19 +362,20 @@ pub fn describe(task: &Task) -> (String, i32, String) {
                 parts.push(if p.direct { "Audio".to_string() } else { p.audio_codec.to_uppercase() });
             } else {
                 match p.quality.as_str() {
+                    _ if !p.direct && p.video.height.is_some() => parts.push(format!("{}p", p.video.height.unwrap_or(0))),
                     "" => {}
                     "2160" => parts.push("4K".into()),
                     "h264" => parts.push("H.264 + AAC".into()),
                     q => parts.push(format!("{q}p")),
                 }
                 if !p.direct {
-                    parts.push(vcodec(&p.codec).into());
+                    parts.push(p.video.label());
                 }
             }
             (parts.join(", "), if p.direct { 0 } else { 1 }, p.thumb_url.clone())
         }
         Task::Local(p) => {
-            let d = match p.mode.as_str() { "audio" => p.audio_codec.to_uppercase(), "gif" => "GIF".into(), _ => vcodec(&p.codec).into() };
+            let d = match p.mode.as_str() { "audio" => p.audio_codec.to_uppercase(), "gif" => "GIF".into(), _ => p.video.label() };
             (d, 2, String::new())
         }
     }
@@ -590,13 +590,17 @@ fn encode_video(
     core: &Core,
     ffmpeg: &Path,
     vendor: &str,
-    codec: &str,
+    video: &VideoOut,
     cq: i32,
+    src_fps: Option<&str>,
     duration: Option<f64>,
     label: &str,
     build: impl Fn(Vec<String>) -> Vec<String>,
 ) -> i32 {
-    let args = build(media::video_encoder_args(ffmpeg, vendor, codec, cq));
+    // Los codecs de edicion no tienen version por GPU.
+    let vendor = if video.pro() { "cpu" } else { vendor };
+    let duration = duration.map(|d| d / video.rate());
+    let args = build(video.video_args(ffmpeg, vendor, cq, src_fps));
     let rc = run_ffmpeg(core, ffmpeg_cmd(ffmpeg, &args), duration, label);
     if rc == 0 || rc == -1 || vendor == "cpu" || core.cancel.load(Ordering::SeqCst) {
         return rc;
@@ -610,7 +614,7 @@ fn encode_video(
     };
     core.log(&trf(&core.lang(), "gpu_fallback", &[("gpu", gpu)]));
     core.progress(Some(0.0), Some(label.to_string()));
-    let args = build(media::video_encoder_args(ffmpeg, "cpu", codec, cq));
+    let args = build(video.video_args(ffmpeg, "cpu", cq, src_fps));
     run_ffmpeg(core, ffmpeg_cmd(ffmpeg, &args), duration, label)
 }
 
@@ -972,16 +976,16 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             (wanted > 0.0).then(|| (section_lead(&ffprobe, &video_file, wanted), section_lead(&ffprobe, &audio_file, wanted), wanted))
         });
         let duration = cut.map(|(_, _, wanted)| wanted).or_else(|| media::probe_duration(&ffprobe, &video_file));
-        let out_ext = if p.codec == "vp9" { "webm" } else { "mp4" };
-        let out = util::unique_path(&out_dir.join(format!("{title}.{out_ext}")));
-        let audio_out = if out_ext == "webm" { strs(["-c:a", "libopus", "-b:a", "192k"]) } else { strs(["-c:a", "aac", "-b:a", "192k"]) };
+        let out = util::unique_path(&out_dir.join(format!("{title}.{}", p.video.container)));
+        let audio_out = p.video.audio_args(&p.audio_bitrate, p.audio_norm);
+        let src_fps = media::probe_fps(&ffprobe, &video_file);
         let build = |enc: Vec<String>| {
             let mut args = strs(["-y"]);
             match cut {
                 Some((lead_v, lead_a, wanted)) => {
                     args.extend(["-ss".to_string(), format!("{lead_v:.3}"), "-i".into(), vs.clone()]);
                     args.extend(["-ss".to_string(), format!("{lead_a:.3}"), "-i".into(), au.clone()]);
-                    args.extend(["-t".to_string(), format!("{wanted:.3}")]);
+                    args.extend(["-t".to_string(), format!("{:.3}", wanted / p.video.rate())]);
                 }
                 // Sin recorte, o con tiempos que no se entendieron (se bajo
                 // entero): ffmpeg recorta con los tiempos tal cual.
@@ -995,14 +999,15 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             args.extend(strs(["-map", "0:v:0", "-map", "1:a:0"]));
             args.extend(enc);
             args.extend(audio_out.clone());
-            args.extend(strs(["-movflags", "+faststart", "-map_metadata", "0"]));
+            args.extend(p.video.mux_args());
+            args.extend(strs(["-map_metadata", "0"]));
             args.extend(metadata_args(p.embed_meta, p));
             args.extend(strs(["-progress", "pipe:1", "-nostats"]));
             args.push(out.to_string_lossy().to_string());
             args
         };
         core.progress(Some(0.0), Some(t("reencode")));
-        let rc = encode_video(core, &ffmpeg, &p.vendor, &p.codec, p.cq, duration, &t("reencode"), build);
+        let rc = encode_video(core, &ffmpeg, &p.vendor, &p.video, p.cq, src_fps.as_deref(), duration, &t("reencode"), build);
         if rc != 0 || cancelled() {
             return Err(t("failed_reencode"));
         }
@@ -1218,15 +1223,25 @@ fn handle_subtitles(core: &Core, ytdlp: &Path, ffmpeg: &Path, url: &str, p: &Pay
         .collect();
     srts.sort();
     let Some(first) = srts.first() else { return };
-    if p.subs_embed && out.extension().map(|e| e == "mp4").unwrap_or(false) {
+    // Con otra velocidad, los tiempos de los subtitulos cambian igual.
+    if !p.direct && p.video.rate() != 1.0 {
+        for s in &srts {
+            if let Ok(text) = std::fs::read_to_string(s) {
+                let _ = std::fs::write(s, output::rescale_srt(&text, p.video.rate()));
+            }
+        }
+    }
+    let ext = out.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let sub_codec = output::subtitle_codec(&ext).filter(|_| p.subs_embed);
+    if let Some(sub_codec) = sub_codec {
         let stem = out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let tmp_out = out.with_file_name(format!("{stem}_subbed.mp4"));
+        let tmp_out = out.with_file_name(format!("{stem}_subbed.{ext}"));
         let ok = util::cmd(ffmpeg)
             .args(["-y", "-i"])
             .arg(out)
             .arg("-i")
             .arg(first)
-            .args(["-map", "0", "-map", "1", "-c", "copy", "-c:s", "mov_text", "-map_metadata", "0"])
+            .args(["-map", "0", "-map", "1", "-c", "copy", "-c:s", sub_codec, "-map_metadata", "0"])
             .arg(&tmp_out)
             .output()
             .map(|o| o.status.success())
@@ -1315,21 +1330,22 @@ pub fn local_worker(core: &Arc<Core>, p: &LocalPayload) {
             core.finish_done(&out, "audio", duration);
         }
         _ => {
-            let out_ext = if p.codec == "vp9" { "webm" } else { "mp4" };
-            let out = util::unique_path(&out_dir.join(format!("{stem}.{out_ext}")));
-            let audio_out = if out_ext == "webm" { strs(["-c:a", "libopus", "-b:a", "192k"]) } else { strs(["-c:a", "aac", "-b:a", "192k"]) };
+            let out = util::unique_path(&out_dir.join(format!("{stem}.{}", p.video.container)));
+            let audio_out = p.video.audio_args("", false);
+            let src_fps = media::probe_fps(&ffprobe, &src);
             let build = |enc: Vec<String>| {
                 let mut args = strs(["-y"]);
                 args.extend(trim_in(&p.trim_start, &p.trim_end));
                 args.extend(["-i".to_string(), input.clone()]);
                 args.extend(enc);
                 args.extend(audio_out.clone());
-                args.extend(strs(["-movflags", "+faststart", "-map_metadata", "0", "-progress", "pipe:1", "-nostats"]));
+                args.extend(p.video.mux_args());
+                args.extend(strs(["-sn", "-dn", "-map_metadata", "0", "-progress", "pipe:1", "-nostats"]));
                 args.push(out.to_string_lossy().to_string());
                 args
             };
             core.progress(Some(0.0), Some(t("reencode")));
-            let rc = encode_video(core, &ffmpeg, &p.vendor, &p.codec, p.cq, duration, &t("reencode"), build);
+            let rc = encode_video(core, &ffmpeg, &p.vendor, &p.video, p.cq, src_fps.as_deref(), duration, &t("reencode"), build);
             if rc != 0 || cancelled() {
                 core.finish(false, &t("failed_reencode"));
                 return;

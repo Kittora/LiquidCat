@@ -49,7 +49,7 @@ component QualityRow inherits Rectangle {
     in property <string> size;
     in property <bool> active;
     callback clicked();
-    height: 29px;
+    height: 25px;
     border-radius: Pal.radius-sm;
     border-width: Pal.brutal ? 2px : 1px;
     border-color: root.active ? Pal.c-layers : transparent;
@@ -71,23 +71,68 @@ component BitrateSelect inherits Select {
     options: [T.adv-bitrate-default, "320 kbps", "256 kbps", "192 kbps", "128 kbps", "96 kbps"];
 }
 
-// Acelerador, codec y calidad de video: iguales en las dos vistas.
+// Resolucion, fps y velocidad: iguales en las dos vistas.
+component VideoExtra inherits HorizontalLayout {
+    in-out property <int> res;
+    in-out property <int> fps;
+    in-out property <int> speed;
+    in property <int> ids;
+    spacing: 8px;
+    FG { label: T.field-res; Select { select-id: root.ids; options: ["Original", "4K", "1440p", "1080p", "720p", "480p"]; current <=> root.res; } }
+    FG { label: "FPS"; Select { select-id: root.ids + 1; options: ["Original", "24", "25", "30", "50", "60"]; current <=> root.fps; } }
+    FG { label: T.field-speed; Select { select-id: root.ids + 2; options: ["0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"]; current <=> root.speed; } }
+}
+
+// Formato, codec, acelerador y calidad de video: iguales en las dos vistas.
 component VideoCodec inherits VerticalLayout {
+    in-out property <int> container;
+    in-out property <int> profile;
     in-out property <int> codec;
+    // Codecs de cada contenedor (los mismos que codecs_for en output.rs).
+    pure function codec-at(i: int) -> int {
+        return root.container == 2 && i > 1 ? i + 2 : root.container == 3 ? 3 - i : i;
+    }
+    pure function pos-of(c: int) -> int {
+        return root.container == 0 ? (c < 3 ? c : -1)
+            : root.container == 1 ? (c < 4 ? c : -1)
+            : root.container == 2 ? (c < 2 ? c : c > 3 ? c - 2 : -1)
+            : c == 3 ? 0 : c == 2 ? 1 : -1;
+    }
+    property <[string]> names: root.container == 1 ? ["H.264", "H.265", "AV1", "VP9"] : root.container == 2 ? ["H.264", "H.265", "ProRes", "DNxHR"] : root.container == 3 ? ["VP9", "AV1"] : ["H.264", "H.265", "AV1"];
+    property <int> pos;
+    // ProRes y DNxHR: por CPU y con perfil en lugar de CQ.
+    property <bool> pro: root.codec >= 4;
+    function sync() {
+        // Si el formato nuevo no admite el codec, se propone el primero.
+        if (root.pos-of(root.codec) < 0) { root.codec = root.codec-at(0); }
+        root.pos = root.pos-of(root.codec);
+    }
+    changed container => { root.sync(); }
+    changed codec => { root.sync(); }
+    init => { root.sync(); }
     in-out property <int> hw;
     in-out property <int> cq;
     in property <int> hw-id;
     // Ultimo campo de la fila (el audio en Enlace; nada en Archivo local).
     in-out property <int> bitrate;
     in property <bool> with-bitrate;
-    spacing: Theme.gap-md;
+    spacing: 7px;
     FG {
-        label: T.field-vcodec;
-        Seg { options: ["H.264", "H.265", "AV1", "VP9"]; current <=> root.codec; }
+        label: T.field-format;
+        Seg { options: ["MP4", "MKV", "MOV", "WebM"]; current <=> root.container; }
+        Seg { options: root.names; current <=> root.pos; selected(i) => { root.codec = root.codec-at(i); } }
     }
     HorizontalLayout {
         spacing: 10px;
-        FG {
+        if root.pro: FG {
+            label: T.field-profile;
+            Select {
+                select-id: root.hw-id + 20;
+                options: root.codec == 4 ? ["Proxy", "LT", "422", "422 HQ", "4444"] : ["LB", "SQ", "HQ", "HQX", "444"];
+                current <=> root.profile;
+            }
+        }
+        if !root.pro: FG {
             label: T.accel;
             Select {
                 select-id: root.hw-id;
@@ -95,10 +140,10 @@ component VideoCodec inherits VerticalLayout {
                 current <=> root.hw;
             }
         }
-        if root.with-bitrate: FG { label: T.mode-audio; BitrateSelect { current <=> root.bitrate; } }
+        if root.with-bitrate && !root.pro: FG { label: T.mode-audio; BitrateSelect { current <=> root.bitrate; } }
     }
-    VerticalLayout {
-        spacing: 3px;
+    if !root.pro: VerticalLayout {
+        spacing: 1px;
         HorizontalLayout {
             FieldLabel { text: T.quality; horizontal-stretch: 1; vertical-alignment: center; }
             Text { text: "CQ " + root.cq; color: Pal.c-sliders; font-size: 13px; font-weight: 700; vertical-alignment: center; }
@@ -386,6 +431,7 @@ export component DownloadView inherits HorizontalLayout {
                 note: S.adv-open ? "" : T.adv-hint;
                 LinkBtn { text: ""; icon: S.adv-open ? "minus" : "chevron-down"; tint: Pal.muted; clicked => { S.adv-open = !S.adv-open; } }
             }
+            if S.adv-open && !root.direct && root.is-video: VideoExtra { ids: 41; res <=> S.height-idx; fps <=> S.fps-idx; speed <=> S.speed-idx; }
             if S.adv-open: HorizontalLayout {
                 spacing: 16px;
                 VerticalLayout {
@@ -497,7 +543,7 @@ export component DownloadView inherits HorizontalLayout {
                     if S.preset-idx > 0: Btn { icon-only: true; icon: "x"; clicked => { S.delete-preset(); } }
                 }
                 if root.direct: Text { text: T.re-off; color: Pal.muted; font-size: 12px; wrap: word-wrap; }
-                if !root.direct && root.is-video: VideoCodec { hw-id: 7; with-bitrate: true; bitrate <=> S.abitrate-idx; codec <=> S.codec-idx; hw <=> S.hw-idx; cq <=> S.cq; }
+                if !root.direct && root.is-video: VideoCodec { hw-id: 7; with-bitrate: true; bitrate <=> S.abitrate-idx; container <=> S.container-idx; profile <=> S.profile-idx; codec <=> S.codec-idx; hw <=> S.hw-idx; cq <=> S.cq; }
                 if !root.direct && !root.is-video: FG {
                     label: T.field-acodec;
                     Seg { options: ["MP3", "AAC", "Opus", "OGG", "FLAC", "WAV"]; current <=> S.acodec-idx; }
@@ -589,7 +635,8 @@ export component LocalView inherits HorizontalLayout {
             Card {
                 Head { icon: "refresh"; title: T.conv-title; tint: Pal.c-sliders; }
                 Seg { options: [T.mode-video, T.mode-audio, "GIF"]; current <=> S.local-mode-idx; }
-                if root.is-video: VideoCodec { hw-id: 14; codec <=> S.local-codec-idx; hw <=> S.local-hw-idx; cq <=> S.local-cq; }
+                if root.is-video: VideoCodec { hw-id: 14; container <=> S.local-container-idx; profile <=> S.local-profile-idx; codec <=> S.local-codec-idx; hw <=> S.local-hw-idx; cq <=> S.local-cq; }
+                if root.is-video: VideoExtra { ids: 44; res <=> S.local-height-idx; fps <=> S.local-fps-idx; speed <=> S.local-speed-idx; }
                 if root.is-audio: FG {
                     label: T.field-acodec;
                     Seg { options: ["MP3", "AAC", "Opus", "OGG", "FLAC", "WAV"]; current <=> S.local-acodec-idx; }

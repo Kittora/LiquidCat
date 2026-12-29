@@ -1,4 +1,5 @@
 //! Conecta la interfaz Slint con el backend: callbacks, preferencias, ventana, historial.
+use crate::output::{VideoOut, CODECS, CONTAINERS};
 use crate::config::{s_bool, s_str};
 use crate::core::{push_log, show_toast, Core};
 use crate::jobs::{self, LocalPayload, Payload};
@@ -21,7 +22,9 @@ const QUALITIES: [&str; 7] = ["", "2160", "1440", "1080", "720", "480", "h264"];
 const VENDORS: &[&str] = &["nvidia", "amd", "intel", "cpu"];
 #[cfg(target_os = "macos")]
 const VENDORS: &[&str] = &["apple", "cpu"];
-const CODECS: [&str; 4] = ["h264", "hevc", "av1", "vp9"];
+const HEIGHTS: [&str; 6] = ["", "2160", "1440", "1080", "720", "480"];
+const FPS: [&str; 6] = ["", "24", "25", "30", "50", "60"];
+const SPEEDS: [&str; 6] = ["0.5", "0.75", "1", "1.25", "1.5", "2"];
 const ACODECS: [&str; 6] = ["mp3", "aac", "opus", "ogg", "flac", "wav"];
 const BITRATES: [&str; 6] = ["", "320", "256", "192", "128", "96"];
 const COOKIES: [&str; 8] = ["", "chrome", "edge", "firefox", "brave", "opera", "vivaldi", cookies::FILE];
@@ -108,7 +111,12 @@ fn current_settings(app: &App) -> Value {
         "audio_codec": pick(&ACODECS, s.get_acodec_idx()),
         "audio_bitrate": pick(&BITRATES, s.get_abitrate_idx()),
         "vendor": pick(VENDORS, s.get_hw_idx()),
+        "container": pick(&CONTAINERS, s.get_container_idx()),
         "codec": pick(&CODECS, s.get_codec_idx()),
+        "profile": s.get_profile_idx().to_string(),
+        "height": pick(&HEIGHTS, s.get_height_idx()),
+        "fps": pick(&FPS, s.get_fps_idx()),
+        "speed": pick(&SPEEDS, s.get_speed_idx()),
         "cq": s.get_cq().to_string(),
         "audio_norm": s.get_audio_norm(),
         "subs": s.get_subs(),
@@ -133,7 +141,18 @@ fn apply_settings(app: &App, v: &Value) {
         let vendor = if vendor == "auto" { s.get_gpu().to_string() } else { vendor };
         s.set_hw_idx(idx_of(VENDORS, &vendor).min(VENDORS.len() as i32 - 1));
     }
-    if has("codec") { s.set_codec_idx(idx_of(&CODECS, &s_str(v, "codec"))); }
+    if has("codec") {
+        // Los ajustes y presets de antes no traen contenedor ni lo demas: se
+        // quedan con el que usaban y con el video original.
+        let codec = s_str(v, "codec");
+        let or = |k: &str, d: &str| if has(k) { s_str(v, k) } else { d.to_string() };
+        s.set_container_idx(idx_of(&CONTAINERS, &or("container", crate::output::legacy_container(&codec))));
+        s.set_codec_idx(idx_of(&CODECS, &codec));
+        s.set_profile_idx(or("profile", "2").parse::<i32>().unwrap_or(2).clamp(0, 4));
+        s.set_height_idx(idx_of(&HEIGHTS, &or("height", "")));
+        s.set_fps_idx(idx_of(&FPS, &or("fps", "")));
+        s.set_speed_idx(idx_of(&SPEEDS, &or("speed", "1")));
+    }
     if let Ok(cq) = s_str(v, "cq").parse::<i32>() { s.set_cq(cq.clamp(0, 51)); }
     if let Some(b) = s_bool(v, "audio_norm") { s.set_audio_norm(b); }
     if let Some(b) = s_bool(v, "subs") { s.set_subs(b); }
@@ -616,6 +635,19 @@ fn fetch(core: &Arc<Core>, app: &App) {
 // ====================================================================
 //  Payloads
 // ====================================================================
+/// Formato de salida a partir de los indices de la interfaz.
+fn video_out(container: i32, codec: i32, profile: i32, height: i32, fps: i32, speed: i32) -> VideoOut {
+    VideoOut {
+        container: pick(&CONTAINERS, container).into(),
+        codec: pick(&CODECS, codec).into(),
+        profile: profile.max(0) as usize,
+        height: pick(&HEIGHTS, height).parse().ok(),
+        fps: pick(&FPS, fps).parse().ok(),
+        speed: pick(&SPEEDS, speed).parse().unwrap_or(1.0),
+    }
+    .valid()
+}
+
 fn build_payload(core: &Core, app: &App) -> Payload {
     let s = app.global::<S>();
     let f = core.formats.lock().unwrap();
@@ -625,6 +657,7 @@ fn build_payload(core: &Core, app: &App) -> Payload {
     let aid = if f.loaded { f.audio_ids.get(s.get_audio_idx().max(0) as usize).cloned() } else { None };
     let meta = core.meta.lock().unwrap().clone();
     let out_dir = s.get_out_dir().trim().to_string();
+    let video = video_out(s.get_container_idx(), s.get_codec_idx(), s.get_profile_idx(), s.get_height_idx(), s.get_fps_idx(), s.get_speed_idx());
     Payload {
         url: s.get_url().trim().to_string(),
         mode: pick(&MODES, s.get_mode_idx()).into(),
@@ -638,7 +671,7 @@ fn build_payload(core: &Core, app: &App) -> Payload {
         audio_norm: s.get_audio_norm(),
         out_dir: (!out_dir.is_empty()).then_some(out_dir),
         vendor: pick(VENDORS, s.get_hw_idx()).into(),
-        codec: pick(&CODECS, s.get_codec_idx()).into(),
+        video: if s.get_direct_idx() == 1 { video.plain() } else { video },
         cq: s.get_cq(),
         trim_start: s.get_trim_start().to_string(),
         trim_end: s.get_trim_end().to_string(),
@@ -1267,7 +1300,7 @@ pub fn setup(core: &Arc<Core>, app: &App) {
             audio_codec: pick(&ACODECS, s.get_local_acodec_idx()).into(),
             audio_norm: s.get_local_audio_norm(),
             vendor: pick(VENDORS, s.get_local_hw_idx()).into(),
-            codec: pick(&CODECS, s.get_local_codec_idx()).into(),
+            video: video_out(s.get_local_container_idx(), s.get_local_codec_idx(), s.get_local_profile_idx(), s.get_local_height_idx(), s.get_local_fps_idx(), s.get_local_speed_idx()),
             cq: s.get_local_cq(),
             trim_start: s.get_local_trim_start().to_string(),
             trim_end: s.get_local_trim_end().to_string(),

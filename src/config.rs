@@ -25,7 +25,8 @@ pub fn default_settings() -> Value {
     json!({
         "mode": "video", "quality": "", "direct": "0",
         "audio_codec": "mp3", "audio_bitrate": "",
-        "vendor": "auto", "codec": "h264", "cq": "23",
+        "vendor": "auto", "container": "mp4", "codec": "h264", "cq": "23",
+        "profile": "2", "height": "", "fps": "", "speed": "1",
         "audio_norm": false, "subs": false, "subs_embed": false,
         "embed_thumb": true, "embed_meta": true, "cookies": ""
     })

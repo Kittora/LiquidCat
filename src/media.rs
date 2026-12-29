@@ -130,6 +130,19 @@ pub fn probe_duration(ffprobe: &Path, media: &Path) -> Option<f64> {
     run("stream=duration")?.split_whitespace().find_map(|t| t.parse::<f64>().ok())
 }
 
+/// Cadencia del video ("30000/1001"), si se conoce.
+pub fn probe_fps(ffprobe: &Path, media: &Path) -> Option<String> {
+    let o = util::cmd(ffprobe)
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "default=noprint_wrappers=1:nokey=1"])
+        .arg(media)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    let rate = text.lines().next()?.trim();
+    let (n, d) = rate.split_once('/')?;
+    (n.parse::<u32>().ok()? > 0 && d.parse::<u32>().ok()? > 0).then(|| rate.to_string())
+}
+
 fn pump<R: Read + Send + 'static>(mut r: R, tx: mpsc::Sender<String>) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
