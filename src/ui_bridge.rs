@@ -1288,7 +1288,8 @@ pub fn setup(core: &Arc<Core>, app: &App) {
         if s.get_st() != 1 || s.get_url().trim().is_empty() { return; }
         let mut p = build_payload(&c, &a);
         p.mode = if kind == 1 { "audio" } else { "video" }.into();
-        p.direct = kind == 0;
+        // Solo audio respeta el interruptor Re-encodear.
+        p.direct = kind == 0 || (kind == 1 && p.direct);
         if !c.running.load(Ordering::SeqCst) { s.set_progress(0.0); }
         push_log(&a, &format!("$ {}", p.url));
         s.set_launch_job(true);

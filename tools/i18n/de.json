@@ -327,6 +327,7 @@
   "dl_audio": "Audio wird geladen…",
   "dl_audio_only": "Audio wird geladen…",
   "reencode": "Wird neu kodiert…",
+  "kept_as_is": "Bereits in {fmt}: wird unverändert gespeichert, ohne Umwandlung.",
   "conv_audio": "Konvertierung in {fmt}…",
   "final": "Fertige Datei: {path}",
   "stopped": "Angehalten.",

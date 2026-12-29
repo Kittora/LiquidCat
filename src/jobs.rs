@@ -856,10 +856,41 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
 
     let result = (|| -> Result<(), String> {
         let video_sel = video_format(p);
+        let window = trim_window(&p.trim_start, &p.trim_end);
+        let audio_mode = p.mode == "audio";
+        // Si el sitio ya lo tiene en el formato pedido, se baja ese: se guarda
+        // tal cual, sin la espera ni la perdida de una conversion.
+        let same_audio = !p.direct && window.is_none() && !p.audio_norm && p.audio_bitrate.is_empty();
+        let wants_aac = matches!(p.video.container.as_str(), "mp4" | "mov") && p.video.keeps_audio("aac", "", false);
+        let audio_like = match p.audio_codec.as_str() {
+            _ if !same_audio => "",
+            "aac" if audio_mode => "mp4a",
+            c @ ("opus" | "mp3" | "flac") if audio_mode => c,
+            "ogg" if audio_mode => "vorbis",
+            _ if !audio_mode && wants_aac => "mp4a",
+            _ if !audio_mode && p.video.container == "webm" => "opus",
+            _ => "",
+        };
+        let sort = if !audio_mode && !p.direct && window.is_none() && p.video.height.is_none() && p.video.asks_nothing(p.cq) {
+            let codec = match p.video.codec.as_str() {
+                "hevc" => "h265",
+                "av1" => "av01",
+                c => c,
+            };
+            // El orden de yt-dlp, con el codec pedido por delante de los demas
+            // solo a igualdad de resolucion y cuadros.
+            vec!["-S".to_string(), format!("lang,quality,res,fps,vcodec:{codec}")]
+        } else {
+            vec![]
+        };
         let audio_sel = if h264_compat(p) {
             "bestaudio[acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio/best".to_string()
         } else {
-            p.audio_id.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| "bestaudio/best".into())
+            match p.audio_id.clone().filter(|a| !a.is_empty()) {
+                Some(id) => id,
+                None if audio_like.is_empty() => "bestaudio/best".into(),
+                None => format!("bestaudio[acodec^={audio_like}]/bestaudio/best"),
+            }
         };
         // Con recorte se descarga solo el fragmento (en video siempre; en
         // audio solo sin reencode, donde el corte se copia tal cual).
@@ -885,7 +916,7 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             let mut c = util::cmd(&ytdlp);
             // En la plantilla de yt-dlp, "%" es especial: la carpeta puede traerlo.
             let out = format!("{}_%(autonumber)d.%(ext)s", tmp.join("src").to_string_lossy().replace('%', "%%"));
-            c.args(["-f", fmt, "-o", &out]).args(&ytd).args(&sections).args(["--newline", "--no-playlist"]);
+            c.args(["-f", fmt, "-o", &out]).args(&ytd).args(&sort).args(&sections).args(["--newline", "--no-playlist"]);
             c.args(["--concurrent-fragments", "4"]).args(&source);
             c
         };
@@ -918,7 +949,6 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             util::safe_name(&ask(&["--get-filename", "-o", "%(title)s"]).unwrap_or_default(), "video")
         };
         let cancelled = || core.cancel.load(Ordering::SeqCst);
-        let window = trim_window(&p.trim_start, &p.trim_end);
 
         // ---------------- modo solo audio ----------------
         if p.mode == "audio" {
@@ -941,9 +971,19 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             }
             if p.direct {
                 let ext = audio_file.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or("m4a".into());
-                let out = util::unique_path(&out_dir.join(format!("{title}.{ext}")));
+                // YouTube da el Opus dentro de un .webm, que parece un video.
+                let own = output::audio_ext(&media::probe_streams(&ffprobe, &audio_file).audio).filter(|own| ext == "webm" && *own != ext);
+                let out = util::unique_path(&out_dir.join(format!("{title}.{}", own.unwrap_or(&ext))));
                 let mut part = Partial::new(&out);
-                std::fs::copy(&audio_file, &out).map_err(|e| e.to_string())?;
+                if own.is_some() {
+                    let mut args = strs(["-y", "-i", &audio_file.to_string_lossy(), "-vn", "-c:a", "copy", "-map_metadata", "0"]);
+                    args.push(out.to_string_lossy().to_string());
+                    if run_ffmpeg(core, ffmpeg_cmd(&ffmpeg, &args), None, "Muxing") != 0 {
+                        return Err(t("failed_conv_audio"));
+                    }
+                } else {
+                    std::fs::copy(&audio_file, &out).map_err(|e| e.to_string())?;
+                }
                 embed_audio_tags(core, &ffmpeg, &out, p, &tmp);
                 part.done = true;
                 core.finish_done(&out, "audio", None);
@@ -951,7 +991,8 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             }
             let duration = trimmed(media::probe_duration(&ffprobe, &audio_file), window);
             let (ac, ext) = media::audio_output(&p.audio_codec);
-            let ac = media::audio_args(ac, &p.audio_codec, &p.audio_bitrate, p.audio_norm);
+            let kept = same_audio && media::probe_streams(&ffprobe, &audio_file).audio == output::audio_name(&p.audio_codec);
+            let ac = if kept { strs(["-c:a", "copy"]) } else { media::audio_args(ac, &p.audio_codec, &p.audio_bitrate, p.audio_norm) };
             let out = util::unique_path(&out_dir.join(format!("{title}.{ext}")));
             let mut part = Partial::new(&out);
             let mut args = trim_in(window);
@@ -959,7 +1000,10 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             args.extend(ac);
             args.extend(strs(["-map_metadata", "0", "-progress", "pipe:1", "-nostats"]));
             args.push(out.to_string_lossy().to_string());
-            let label = trf(&lang, "conv_audio", &[("fmt", &p.audio_codec)]);
+            let label = if kept { "Muxing".to_string() } else { trf(&lang, "conv_audio", &[("fmt", &p.audio_codec)]) };
+            if kept {
+                core.log(&trf(&lang, "kept_as_is", &[("fmt", &p.audio_codec.to_uppercase())]));
+            }
             core.progress(Some(0.0), Some(label.clone()));
             let rc = run_ffmpeg(core, ffmpeg_cmd(&ffmpeg, &args), duration, &label);
             if rc != 0 || cancelled() {
@@ -980,13 +1024,22 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
         let vs = video_file.to_string_lossy().to_string();
         let au = audio_file.to_string_lossy().to_string();
 
+        let streams = media::probe_streams(&ffprobe, &video_file);
+        let sound = media::probe_streams(&ffprobe, &audio_file).audio;
+
         if p.direct && window.is_none() {
-            let ext = video_file.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or("mp4".into());
+            let ext = if streams.video.is_empty() { "mkv" } else { output::container_for(&streams, &sound) };
             let out = util::unique_path(&out_dir.join(format!("{title}.{ext}")));
             let mut part = Partial::new(&out);
             let mut args = strs(["-y", "-i"]);
             args.extend([vs, "-i".into(), au]);
-            args.extend(strs(["-map", "0:v:0", "-map", "1:a:0?", "-c", "copy", "-movflags", "+faststart", "-map_metadata", "0"]));
+            args.extend(strs(["-map", "0:v:0", "-map", "1:a:0?", "-c", "copy", "-map_metadata", "0"]));
+            if ext == "mp4" {
+                args.extend(strs(["-movflags", "+faststart"]));
+                if streams.video == "hevc" {
+                    args.extend(strs(["-tag:v", "hvc1"]));
+                }
+            }
             args.extend(metadata_args(p.embed_meta, p));
             args.push(out.to_string_lossy().to_string());
             core.progress(Some(0.0), Some("Muxing…".into()));
@@ -1016,7 +1069,9 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
         let duration = cut.map(|(_, _, wanted)| wanted).or_else(|| media::probe_duration(&ffprobe, &video_file));
         let out = util::unique_path(&out_dir.join(format!("{title}.{}", p.video.container)));
         let mut part = Partial::new(&out);
-        let audio_out = p.video.audio_args(&p.audio_bitrate, p.audio_norm);
+        let keep_audio = cut.is_none() && window.is_none() && p.video.keeps_audio(&sound, &p.audio_bitrate, p.audio_norm);
+        let keep_video = window.is_none() && p.video.keeps_video(&streams, p.cq);
+        let audio_out = if keep_audio { strs(["-c:a", "copy"]) } else { p.video.audio_args(&p.audio_bitrate, p.audio_norm) };
         let src_fps = media::probe_fps(&ffprobe, &video_file);
         let build = |enc: Vec<String>| {
             let mut args = strs(["-y"]);
@@ -1040,8 +1095,14 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             args.push(out.to_string_lossy().to_string());
             args
         };
-        core.progress(Some(0.0), Some(t("reencode")));
-        let rc = encode_video(core, &ffmpeg, &p.vendor, &p.video, p.cq, src_fps.as_deref(), duration, &t("reencode"), build);
+        let rc = if keep_video {
+            core.log(&trf(&lang, "kept_as_is", &[("fmt", &p.video.label())]));
+            core.progress(Some(0.0), Some("Muxing…".into()));
+            run_ffmpeg(core, ffmpeg_cmd(&ffmpeg, &build(p.video.copy_video_args())), duration, "Muxing")
+        } else {
+            core.progress(Some(0.0), Some(t("reencode")));
+            encode_video(core, &ffmpeg, &p.vendor, &p.video, p.cq, src_fps.as_deref(), duration, &t("reencode"), build)
+        };
         if rc != 0 || cancelled() {
             return Err(t("failed_reencode"));
         }
@@ -1349,7 +1410,11 @@ pub fn local_worker(core: &Arc<Core>, p: &LocalPayload) {
         }
         "audio" => {
             let (ac, ext) = media::audio_output(&p.audio_codec);
-            let ac = media::audio_args(ac, &p.audio_codec, "", p.audio_norm);
+            let kept = window.is_none() && !p.audio_norm && media::probe_streams(&ffprobe, &src).audio == output::audio_name(&p.audio_codec);
+            let ac = if kept { strs(["-c:a", "copy"]) } else { media::audio_args(ac, &p.audio_codec, "", p.audio_norm) };
+            if kept {
+                core.log(&trf(&lang, "kept_as_is", &[("fmt", &p.audio_codec.to_uppercase())]));
+            }
             let out = util::unique_path(&out_dir.join(format!("{stem}.{ext}")));
             let mut part = Partial::new(&out);
             let mut args = strs(["-y"]);
@@ -1575,5 +1640,33 @@ mod tests {
         assert!(r.iter().any(|f| f.0.ends_with(".mp4") && f.2 == "h264 aac") && r.iter().any(|f| f.0.ends_with(".en.srt")));
         let r = lab.run(&Payload { mode: "audio".into(), subs: false, ..base });
         assert!(r.len() == 1 && r[0].2 == "mp3 mjpeg");
+    }
+
+    /// Con internet: lo que ya viene en el formato pedido no se convierte.
+    #[test]
+    #[ignore]
+    fn real_kept_as_is() {
+        let lab = Lab::new();
+        // Su mejor audio es AAC 5.1; tambien tiene Opus.
+        let url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ";
+        let r = fetch_formats(&lab.core, url, "", None).unwrap();
+        let base = Payload { meta_url: r.webpage_url, meta_title: "x".into(), info: r.info, quality: "480".into(), cq: 23, ..lab.payload(url) };
+        let video = |container: &str, codec: &str| VideoOut { container: container.into(), codec: codec.into(), ..Default::default() };
+        for (container, codec, direct, want) in [("mp4", "h264", false, ("x.mp4", "h264 aac")), ("webm", "vp9", false, ("x.webm", "vp9 opus")), ("mkv", "av1", false, ("x.mkv", "av1 aac")), ("mp4", "h264", true, ("x.mp4", "av1 aac"))] {
+            let r = lab.run(&Payload { video: video(container, codec), direct, ..base.clone() });
+            assert_eq!((r[0].0.as_str(), r[0].2.as_str()), want);
+        }
+        let fmt = |v: &str, a: &str| Payload { quality: String::new(), video_id: Some(v.into()), audio_id: Some(a.into()), direct: true, ..base.clone() };
+        // a mano: VP9 + AAC no cabe en WebM
+        let r = lab.run(&fmt("bestvideo[vcodec^=vp][height<=480]", "bestaudio[ext=m4a]"));
+        assert_eq!((r[0].0.as_str(), r[0].2.as_str()), ("x.mkv", "vp9 aac"));
+        let r = lab.run(&fmt("bestvideo[vcodec^=av01][height<=480]", "bestaudio[acodec^=opus]"));
+        assert_eq!((r[0].0.as_str(), r[0].2.as_str()), ("x.webm", "av1 opus"));
+        let r = lab.run(&Payload { mode: "audio".into(), ..fmt("", "bestaudio[acodec^=opus]") });
+        assert_eq!((r[0].0.as_str(), r[0].2.as_str()), ("x.opus", "opus"));
+        for (codec, direct, want) in [("opus", false, ("x.opus", "opus")), ("aac", false, ("x.m4a", "aac")), ("mp3", false, ("x.mp3", "mp3")), ("mp3", true, ("x.m4a", "aac"))] {
+            let r = lab.run(&Payload { mode: "audio".into(), audio_codec: codec.into(), direct, ..base.clone() });
+            assert_eq!((r[0].0.as_str(), r[0].2.as_str()), want);
+        }
     }
 }

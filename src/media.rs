@@ -138,6 +138,36 @@ fn seconds(t: &str) -> Option<f64> {
 }
 
 /// Cadencia del video ("30000/1001"), si se conoce.
+/// Lo que lleva dentro un archivo, segun ffprobe (no segun su nombre).
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct Streams {
+    pub video: String,
+    pub pix: String,
+    /// Lado corto de la imagen.
+    pub short: u32,
+    pub audio: String,
+}
+
+pub fn probe_streams(ffprobe: &Path, media: &Path) -> Streams {
+    let mut c = util::cmd(ffprobe);
+    c.args(["-v", "error", "-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height", "-of", "json"]).arg(media);
+    let mut out = Streams::default();
+    let data = proc::run(c, SHORT, None).ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).unwrap_or_default();
+    for s in data["streams"].as_array().into_iter().flatten() {
+        let text = |k: &str| s[k].as_str().unwrap_or_default().to_string();
+        match s["codec_type"].as_str() {
+            Some("video") if out.video.is_empty() => {
+                out.video = text("codec_name");
+                out.pix = text("pix_fmt");
+                out.short = s["width"].as_u64().unwrap_or(0).min(s["height"].as_u64().unwrap_or(0)) as u32;
+            }
+            Some("audio") if out.audio.is_empty() => out.audio = text("codec_name"),
+            _ => {}
+        }
+    }
+    out
+}
+
 pub fn probe_fps(ffprobe: &Path, media: &Path) -> Option<String> {
     let mut c = util::cmd(ffprobe);
     c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "default=noprint_wrappers=1:nokey=1"]).arg(media);

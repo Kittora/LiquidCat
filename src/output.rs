@@ -1,6 +1,6 @@
 //! Formato de salida del video: contenedor, codec, tamano, fps y velocidad.
 //! Aqui se decide que combinaciones existen y como se le piden a ffmpeg.
-use crate::media;
+use crate::media::{self, Streams};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -40,6 +40,39 @@ pub fn legacy_container(codec: &str) -> &'static str {
 
 fn strs(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
+}
+
+/// CQ de fabrica (config::default_settings).
+pub const STANDARD_CQ: i32 = 23;
+
+/// Contenedor que admite de verdad esos codecs, para unir sin convertir; los
+/// mismos criterios que yt-dlp. MKV los admite todos.
+pub fn container_for(src: &Streams, audio: &str) -> &'static str {
+    let (v, a) = (src.video.as_str(), audio);
+    if matches!(v, "h264" | "hevc" | "av1" | "mpeg4") && matches!(a, "" | "aac" | "mp3" | "ac3" | "eac3" | "alac") {
+        "mp4"
+    } else if matches!(v, "vp8" | "vp9" | "av1") && matches!(a, "" | "opus" | "vorbis") {
+        "webm"
+    } else {
+        "mkv"
+    }
+}
+
+/// Nombre que da ffprobe al codec de audio elegido en la app.
+pub fn audio_name(chosen: &str) -> &str {
+    if chosen == "ogg" { "vorbis" } else { chosen }
+}
+
+/// Extension propia de una pista de audio suelta.
+pub fn audio_ext(codec: &str) -> Option<&'static str> {
+    match codec {
+        "aac" | "alac" => Some("m4a"),
+        "opus" => Some("opus"),
+        "vorbis" => Some("ogg"),
+        "mp3" => Some("mp3"),
+        "flac" => Some("flac"),
+        _ => None,
+    }
 }
 
 impl VideoOut {
@@ -170,6 +203,37 @@ impl VideoOut {
         args
     }
 
+    /// Se puede guardar la imagen sin convertirla: no se pide ningun cambio y
+    /// la calidad es la de fabrica (mover el CQ es pedir otra).
+    pub fn asks_nothing(&self, cq: i32) -> bool {
+        cq == STANDARD_CQ && self.rate() == 1.0 && self.fps.is_none() && !self.pro()
+    }
+
+    /// El original ya es lo que se pidio.
+    pub fn keeps_video(&self, src: &Streams, cq: i32) -> bool {
+        self.asks_nothing(cq)
+            && src.video == self.codec
+            && self.height.is_none_or(|h| src.short > 0 && src.short <= h)
+            // H.264 de 10 bits o 4:4:4: casi ningun equipo lo reproduce.
+            && (self.codec != "h264" || matches!(src.pix.as_str(), "yuv420p" | "yuvj420p"))
+    }
+
+    pub fn keeps_audio(&self, codec: &str, bitrate: &str, norm: bool) -> bool {
+        !norm && bitrate.is_empty() && self.rate() == 1.0 && !self.pro() && match self.container.as_str() {
+            "webm" => matches!(codec, "opus" | "vorbis"),
+            "mkv" => matches!(codec, "aac" | "opus"),
+            _ => codec == "aac",
+        }
+    }
+
+    pub fn copy_video_args(&self) -> Vec<String> {
+        let mut args = strs(&["-c:v", "copy"]);
+        if self.codec == "hevc" && matches!(self.container.as_str(), "mp4" | "mov") {
+            args.extend(strs(&["-tag:v", "hvc1"]));
+        }
+        args
+    }
+
     pub fn mux_args(&self) -> Vec<String> {
         if matches!(self.container.as_str(), "mp4" | "mov") { strs(&["-movflags", "+faststart"]) } else { vec![] }
     }
@@ -279,5 +343,24 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn nothing_is_converted_without_need() {
+        let src = |v: &str, a: &str| Streams { video: v.into(), pix: "yuv420p".into(), short: 1080, audio: a.into() };
+        let h264 = VideoOut { container: "mp4".into(), codec: "h264".into(), ..Default::default() };
+        assert!(h264.keeps_video(&src("h264", ""), 23));
+        assert!(!h264.keeps_video(&src("av1", ""), 23));
+        assert!(!h264.keeps_video(&src("h264", ""), 28));
+        assert!(!h264.keeps_video(&Streams { pix: "yuv420p10le".into(), ..src("h264", "") }, 23));
+        for v in [VideoOut { speed: 2.0, ..h264.clone() }, VideoOut { fps: Some(30), ..h264.clone() }, VideoOut { height: Some(720), ..h264.clone() }] {
+            assert!(!v.keeps_video(&src("h264", ""), 23));
+        }
+        assert!(VideoOut { height: Some(1080), ..h264.clone() }.keeps_video(&src("h264", ""), 23));
+        assert!(h264.keeps_audio("aac", "", false) && !h264.keeps_audio("opus", "", false));
+        assert!(!h264.keeps_audio("aac", "192", false) && !h264.keeps_audio("aac", "", true));
+        for (v, a, ext) in [("h264", "aac", "mp4"), ("av1", "aac", "mp4"), ("av1", "opus", "webm"), ("vp9", "opus", "webm"), ("vp9", "aac", "mkv"), ("h264", "opus", "mkv")] {
+            assert_eq!(container_for(&src(v, a), a), ext);
+        }
     }
 }

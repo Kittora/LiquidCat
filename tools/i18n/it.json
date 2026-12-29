@@ -327,6 +327,7 @@
   "dl_audio": "Recupero dell'audio…",
   "dl_audio_only": "Recupero dell'audio…",
   "reencode": "Ricodifica in corso…",
+  "kept_as_is": "Già in {fmt}: salvato così com'è, senza conversione.",
   "conv_audio": "Conversione in {fmt}…",
   "final": "File finale: {path}",
   "stopped": "Interrotto.",
