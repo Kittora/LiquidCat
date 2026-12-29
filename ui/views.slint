@@ -1,7 +1,7 @@
 import { Pal, Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { S, QItem } from "state.slint";
-import { Icon, Panel, Btn, Field, Select, Check, Slide, VScroll, FieldLabel, Seg, Switch, TrimBar, TimeFmt, LinkBtn, Glass } from "widgets.slint";
+import { Fold, Pop, Icon, Panel, Btn, Field, Select, Check, Slide, VScroll, FieldLabel, Seg, Switch, TrimBar, TimeFmt, LinkBtn, Glass } from "widgets.slint";
 
 // Las dos vistas comparten la misma rejilla: contenido a la izquierda y una
 // columna de ancho fijo a la derecha, con los mismos margenes en los cuatro
@@ -55,6 +55,8 @@ component QualityRow inherits Rectangle {
     border-color: root.active ? Pal.c-layers : transparent;
     background: root.active ? Pal.c-layers.with-alpha(0.14) : ta.has-hover ? Pal.panel-strong.with-alpha(0.5) : transparent;
     animate background, border-color { duration: 120ms; }
+    transform-scale: ta.pressed ? 0.97 : 1;
+    animate transform-scale { duration: 260ms; easing: ease-out-back; }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -221,7 +223,10 @@ component Bar inherits Rectangle {
     }
 }
 
-component JobRow inherits Rectangle {
+component JobRow inherits Pop {
+    // La lista se rehace con cada cambio: solo entra animado lo que no estaba.
+    in-out property <bool> fresh;
+    instant: !root.fresh;
     in property <QItem> q;
     property <bool> running: q.status == 1;
     property <bool> converting: root.q.kind == 2 || S.stage == 1;
@@ -324,7 +329,7 @@ component JobList inherits Panel {
                 rail: Theme.pad;
                 for q[i] in S.queue: Rectangle {
                     if i > 0: Rectangle { y: 0px; height: 1px; background: Pal.line.with-alpha(0.6); }
-                    VerticalLayout { JobRow { q: q; } }
+                    VerticalLayout { JobRow { q: q; init => { self.fresh = q.id > S.job-seen; S.job-seen = Math.max(S.job-seen, q.id); } } }
                 }
             }
         }
@@ -399,7 +404,14 @@ export component DownloadView inherits HorizontalLayout {
         }
 
         // ---- video con su recorte
-        if S.has-preview: Card {
+        // (el hueco de debajo va dentro: plegado no deja espacio doble)
+        VerticalLayout {
+        vertical-stretch: 0;
+        Fold {
+            on: S.has-preview;
+            VerticalLayout {
+            padding-bottom: Theme.gap-card;
+        Card {
             HorizontalLayout {
                 spacing: 16px;
                 Rectangle {
@@ -440,6 +452,8 @@ export component DownloadView inherits HorizontalLayout {
                 }
             }
         }
+            }
+        }
 
         // ---- mas opciones (plegable)
         Panel {
@@ -456,7 +470,7 @@ export component DownloadView inherits HorizontalLayout {
             }
             Rectangle {
                 height: S.adv-open ? more.preferred-height : 0px;
-                animate height { duration: 220ms; easing: ease-in-out; }
+                animate height { duration: 320ms; easing: cubic-bezier(0.25, 1.15, 0.4, 1); }
                 clip: true;
                 more := VerticalLayout {
                     y: 0px;
@@ -464,8 +478,7 @@ export component DownloadView inherits HorizontalLayout {
                     padding-left: Theme.pad;
                     padding-right: Theme.pad;
                     padding-bottom: Theme.pad;
-                    spacing: Theme.gap-md;
-                    if !root.direct && root.is-video: VideoExtra { ids: 41; res <=> S.height-idx; fps <=> S.fps-idx; speed <=> S.speed-idx; }
+                    Fold { on: !root.direct && root.is-video; VerticalLayout { padding-bottom: Theme.gap-md; VideoExtra { ids: 41; res <=> S.height-idx; fps <=> S.fps-idx; speed <=> S.speed-idx; } } }
                     HorizontalLayout {
                         spacing: 16px;
                         VerticalLayout {
@@ -504,6 +517,7 @@ export component DownloadView inherits HorizontalLayout {
             }
           }
         }
+        }
 
         JobList { }
     }
@@ -530,13 +544,14 @@ export component DownloadView inherits HorizontalLayout {
                     }
                 }
                 // Formatos concretos
-                if S.quality-idx == 0 && root.is-video: VerticalLayout {
+                VerticalLayout {
+                Fold { on: S.quality-idx == 0 && root.is-video; VerticalLayout {
                     spacing: Theme.gap-md;
                     FG { label: T.field-vidfmt; Select { select-id: 4; best: S.has-preview ? S.video-best : -1; options: S.video-opts; current <=> S.video-idx; } }
                     FG { label: T.field-audfmt; Select { select-id: 5; best: S.has-preview ? S.audio-best : -1; options: S.audio-opts; current <=> S.audio-idx; } }
-                }
+                } }
                 // Calidades: las del video, o todas si aun no hay enlace
-                if S.quality-idx != 0 || !root.is-video: VerticalLayout {
+                Fold { on: S.quality-idx != 0 || !root.is-video; VerticalLayout {
                     spacing: 2px;
                     for r in S.qrows: QualityRow {
                         name: r.idx < 0 ? T.mode-audio : root.names[r.idx];
@@ -563,6 +578,7 @@ export component DownloadView inherits HorizontalLayout {
                         active: root.is-video && S.quality-idx == 6;
                         clicked => { S.mode-idx = 0; S.quality-idx = 6; S.quality-changed(); }
                     }
+                } }
                 }
             }
             // ---- re-encodear
@@ -574,29 +590,39 @@ export component DownloadView inherits HorizontalLayout {
                     tint: Pal.c-sliders;
                     Switch { tint: Pal.c-sliders; checked: !root.direct; toggled => { S.direct-idx = root.direct ? 0 : 1; } }
                 }
-                if !root.direct: HorizontalLayout {
-                    spacing: 6px;
-                    Select { select-id: 1; horizontal-stretch: 1; options: S.preset-opts; current <=> S.preset-idx; selected(i) => { S.apply-preset(); } }
-                    Btn { icon-only: true; icon: "list-plus"; clicked => { S.save-preset(); } }
-                    if S.preset-idx > 0: Btn { icon-only: true; icon: "x"; clicked => { S.delete-preset(); } }
+                VerticalLayout {
+                    // El espacio va dentro de cada pieza, para que plegada no ocupe nada.
+                    Fold { on: !root.direct; HorizontalLayout {
+                        spacing: 6px;
+                        Select { select-id: 1; horizontal-stretch: 1; options: S.preset-opts; current <=> S.preset-idx; selected(i) => { S.apply-preset(); } }
+                        Btn { icon-only: true; icon: "list-plus"; clicked => { S.save-preset(); } }
+                        if S.preset-idx > 0: Btn { icon-only: true; icon: "x"; clicked => { S.delete-preset(); } }
+                    } }
+                    // Apagado, los presets quedan a un clic (y lo encienden).
+                    Fold { on: root.direct; VerticalLayout {
+                        spacing: 2px;
+                        VerticalLayout { padding-bottom: 7px; Text { text: T.re-off; color: Pal.muted; font-size: 12px; wrap: word-wrap; } }
+                        for p[i] in S.preset-opts: PresetRow {
+                            visible: i > 0;
+                            height: i > 0 ? 34px : 0px;
+                            name: p;
+                            clicked => { S.preset-idx = i; S.apply-preset(); }
+                        }
+                    } }
+                    Fold { on: !root.direct && root.is-video; VerticalLayout {
+                        padding-top: Theme.gap-md;
+                        VideoCodec { hw-id: 7; with-bitrate: true; bitrate <=> S.abitrate-idx; container <=> S.container-idx; profile <=> S.profile-idx; codec <=> S.codec-idx; hw <=> S.hw-idx; cq <=> S.cq; }
+                    } }
+                    Fold { on: !root.direct && !root.is-video; VerticalLayout {
+                        padding-top: Theme.gap-md;
+                        spacing: Theme.gap-md;
+                        FG {
+                            label: T.field-acodec;
+                            Seg { options: ["MP3", "AAC", "Opus", "OGG", "FLAC", "WAV"]; current <=> S.acodec-idx; }
+                        }
+                        FG { label: T.adv-bitrate; BitrateSelect { current <=> S.abitrate-idx; } }
+                    } }
                 }
-                if root.direct: Text { text: T.re-off; color: Pal.muted; font-size: 12px; wrap: word-wrap; }
-                // Apagado, los presets quedan a un clic (y lo encienden).
-                if root.direct: VerticalLayout {
-                    spacing: 2px;
-                    for p[i] in S.preset-opts: PresetRow {
-                        visible: i > 0;
-                        height: i > 0 ? 34px : 0px;
-                        name: p;
-                        clicked => { S.preset-idx = i; S.apply-preset(); }
-                    }
-                }
-                if !root.direct && root.is-video: VideoCodec { hw-id: 7; with-bitrate: true; bitrate <=> S.abitrate-idx; container <=> S.container-idx; profile <=> S.profile-idx; codec <=> S.codec-idx; hw <=> S.hw-idx; cq <=> S.cq; }
-                if !root.direct && !root.is-video: FG {
-                    label: T.field-acodec;
-                    Seg { options: ["MP3", "AAC", "Opus", "OGG", "FLAC", "WAV"]; current <=> S.acodec-idx; }
-                }
-                if !root.direct && !root.is-video: FG { label: T.adv-bitrate; BitrateSelect { current <=> S.abitrate-idx; } }
             }
         }
         FolderCard { path: S.out-dir; note: S.space-hint; low: S.space-low; change => { S.choose-folder(0); } }
@@ -639,7 +665,13 @@ export component LocalView inherits HorizontalLayout {
                 VerticalLayout { alignment: center; Btn { kind: "secondary"; icon: "folder"; text: T.files-pick; clicked => { S.pick-local(); } } }
             }
         }
-        if S.local-list.length > 0: Card {
+        VerticalLayout {
+        vertical-stretch: 1;
+        Fold {
+            on: S.local-list.length > 0;
+            VerticalLayout {
+            padding-bottom: Theme.gap-card;
+        Card {
             Head {
                 title: T.files-title;
                 note: S.local-list.length;
@@ -671,7 +703,10 @@ export component LocalView inherits HorizontalLayout {
                 if root.is-audio: Check { text: T.adv-norm; checked <=> S.local-audio-norm; }
             }
         }
+            }
+        }
         JobList { }
+        }
     }
 
     VerticalLayout {
@@ -684,16 +719,21 @@ export component LocalView inherits HorizontalLayout {
                 vertical-stretch: 1;
                 Head { icon: "refresh"; title: T.conv-title; tint: Pal.c-sliders; }
                 Seg { options: [T.mode-video, T.mode-audio, "GIF"]; current <=> S.local-mode-idx; }
-                if root.is-video: VideoCodec { hw-id: 14; container <=> S.local-container-idx; profile <=> S.local-profile-idx; codec <=> S.local-codec-idx; hw <=> S.local-hw-idx; cq <=> S.local-cq; }
-                if root.is-video: VideoExtra { ids: 44; res <=> S.local-height-idx; fps <=> S.local-fps-idx; speed <=> S.local-speed-idx; }
-                if root.is-audio: FG {
-                    label: T.field-acodec;
-                    Seg { options: ["MP3", "AAC", "Opus", "OGG", "FLAC", "WAV"]; current <=> S.local-acodec-idx; }
-                }
-                if root.is-gif: HorizontalLayout {
-                    spacing: 12px;
-                    FG { label: T.gif-fps; Field { centered: true; text <=> S.local-gif-fps; input-type: InputType.number; } }
-                    FG { label: T.gif-width; Field { centered: true; text <=> S.local-gif-width; input-type: InputType.number; } }
+                VerticalLayout {
+                    Fold { on: root.is-video; VerticalLayout {
+                        spacing: Theme.gap-md;
+                        VideoCodec { hw-id: 14; container <=> S.local-container-idx; profile <=> S.local-profile-idx; codec <=> S.local-codec-idx; hw <=> S.local-hw-idx; cq <=> S.local-cq; }
+                        VideoExtra { ids: 44; res <=> S.local-height-idx; fps <=> S.local-fps-idx; speed <=> S.local-speed-idx; }
+                    } }
+                    Fold { on: root.is-audio; FG {
+                        label: T.field-acodec;
+                        Seg { options: ["MP3", "AAC", "Opus", "OGG", "FLAC", "WAV"]; current <=> S.local-acodec-idx; }
+                    } }
+                    Fold { on: root.is-gif; HorizontalLayout {
+                        spacing: 12px;
+                        FG { label: T.gif-fps; Field { centered: true; text <=> S.local-gif-fps; input-type: InputType.number; } }
+                        FG { label: T.gif-width; Field { centered: true; text <=> S.local-gif-width; input-type: InputType.number; } }
+                    } }
                 }
             }
         }

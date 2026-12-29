@@ -149,6 +149,7 @@ fn theme_icon_png(id: &str) -> &'static [u8] {
 
 /// Lado del recuadro del logo en la cabecera, en px logicos (ver app.slint).
 const LOGO_PX: f32 = 42.0;
+const BIG_LOGO_PX: f32 = 116.0;
 
 /// Slint reduce las imagenes con un filtro bilineal sin mipmaps: pasar de
 /// 256 px a 46 dejaba el contorno en dientes de sierra. Se entrega ya reducida
@@ -404,6 +405,7 @@ pub fn refresh_logo(app: &App) {
     let id = find(&s.get_theme()).id;
     let px = (LOGO_PX * app.window().scale_factor()).round().max(1.0) as u32;
     s.set_logo(theme_icon(id, px));
+    s.set_logo_big(theme_icon(id, (BIG_LOGO_PX * app.window().scale_factor()).round().max(1.0) as u32));
     refresh_glass(app);
     set_window_icons(app, id);
 }

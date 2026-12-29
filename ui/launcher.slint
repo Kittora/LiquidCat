@@ -1,7 +1,7 @@
 import { Pal, Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { S } from "state.slint";
-import { Appear, Icon } from "widgets.slint";
+import { Veil, Icon } from "widgets.slint";
 
 // Barra para pegar el enlace y, con el video ya leido, las acciones rapidas.
 
@@ -33,8 +33,8 @@ component Action inherits Rectangle {
     height: 48px;
     // concentrico con la esquina de la placa
     border-radius: Pal.brutal ? 0px : 20px;
-    background: root.sel == root.idx ? Pal.text.with-alpha(ta.pressed ? 0.17 : 0.12) : transparent;
-    animate background { duration: 120ms; }
+    transform-scale: ta.pressed ? 0.975 : 1;
+    animate transform-scale { duration: 260ms; easing: ease-out-back; }
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
@@ -76,11 +76,14 @@ export component Launcher inherits Rectangle {
         }
         HorizontalLayout {
             padding-left: 22px;
-            padding-right: 22px;
+            // El boton queda a la misma distancia por arriba y por la derecha.
+            padding-right: 17px;
             spacing: 12px;
             VerticalLayout { alignment: center; Image { width: 42px; height: 42px; source: S.logo; image-fit: contain; } }
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
                 clip: true;
                 ti := TextInput {
                     width: parent.width;
@@ -137,7 +140,9 @@ export component Launcher inherits Rectangle {
                 Rectangle {
                     width: 72px;
                     height: 34px;
-                    border-radius: Pal.brutal ? 0px : 12px;
+                    border-radius: Pal.brutal ? 0px : 17px;
+                    transform-scale: full.pressed ? 0.93 : 1;
+                    animate transform-scale { duration: 260ms; easing: ease-out-back; }
                     background: Pal.text.with-alpha(full.has-hover ? 0.16 : 0.08);
                     animate background { duration: 120ms; }
                     HorizontalLayout {
@@ -153,7 +158,7 @@ export component Launcher inherits Rectangle {
     }
 
     // ---- video y acciones
-    if S.has-preview: Appear {
+    if S.has-preview: Veil {
         x: 0px;
         y: root.bar-h;
         height: root.card-h - root.bar-h;
@@ -183,7 +188,16 @@ export component Launcher inherits Rectangle {
                     Text { text: S.pv-by; color: Pal.muted; font-size: 12px; min-height: 19px; overflow: elide; }
                 }
             }
-            if !S.launch-job: VerticalLayout {
+            if !S.launch-job: Rectangle {
+                // La seleccion se desliza de una accion a otra.
+                Rectangle {
+                    y: root.sel * 48px;
+                    height: 48px;
+                    border-radius: Pal.brutal ? 0px : 20px;
+                    background: Pal.text.with-alpha(0.12);
+                    animate y { duration: 280ms; easing: cubic-bezier(0.3, 1.3, 0.5, 1); }
+                }
+                VerticalLayout {
                 Action {
                     idx: 0;
                     sel <=> root.sel;
@@ -197,6 +211,7 @@ export component Launcher inherits Rectangle {
                 Action { idx: 1; sel <=> root.sel; icon: "music"; tint: Pal.success; text: T.quick-audio; keys: "Ctrl + M"; clicked => { S.quick(1); } }
                 Action { idx: 2; sel <=> root.sel; icon: "refresh"; tint: Pal.c-sliders; text: T.go-both; keys: "Ctrl + R"; clicked => { S.quick(2); } }
                 Action { idx: 3; sel <=> root.sel; icon: "expand"; tint: Pal.accent; text: T.quick-all; keys: "Tab"; clicked => { S.launch = 2; } }
+                }
             }
             // Descarga pedida desde aqui: progreso y salida a la ventana.
             if S.launch-job: VerticalLayout {

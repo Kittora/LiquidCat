@@ -5,7 +5,7 @@ import "../assets/fonts/Poppins-Bold.ttf";
 import { Pal, Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { S } from "state.slint";
-import { Appear, Icon, Panel, Seg } from "widgets.slint";
+import { Veil, VScroll, Icon, Panel, Seg } from "widgets.slint";
 import { DownloadView, LocalView } from "views.slint";
 import { AllModals } from "modals.slint";
 import { Launcher } from "launcher.slint";
@@ -28,6 +28,8 @@ component WinButton inherits Rectangle {
         : ta.has-hover ? (is-close ? #e5484d : Pal.panel-strong.with-alpha(0.75))
         : Pal.input.with-alpha(0.35);
     animate background { duration: 120ms; }
+    transform-scale: ta.pressed ? 0.88 : 1;
+    animate transform-scale { duration: 280ms; easing: ease-out-back; }
     Icon {
         name: root.icon;
         size: 13px;
@@ -52,6 +54,8 @@ component HeaderBtn inherits Rectangle {
     border-radius: Pal.brutal ? 2px : self.height / 2;
     background: ta.pressed ? Pal.panel-strong.with-alpha(0.95) : ta.has-hover ? Pal.panel-strong.with-alpha(0.55) : transparent;
     animate background { duration: 120ms; }
+    transform-scale: ta.pressed ? 0.88 : 1;
+    animate transform-scale { duration: 280ms; easing: ease-out-back; }
     HorizontalLayout {
         padding-left: icon-only ? 0px : Theme.btn-pad-x;
         padding-right: icon-only ? 0px : Theme.btn-pad-x;
@@ -169,7 +173,7 @@ export component App inherits Window {
     property <length> inset: 11px;
     callback launch-changed();
     callback grown-done();
-    grown-done => { S.settled = true; keys.focus(); }
+    grown-done => { keys.focus(); }
     property <int> launch-state: S.launch;
     changed launch-state => { root.launch-changed(); }
     changed bar-h => { if (!root.grown) { root.launch-changed(); } }
@@ -207,6 +211,12 @@ export component App inherits Window {
     // Si cambia el modal, cualquier desplegable abierto deja de tener dueno.
     property <int> modal-idx: S.modal;
     changed modal-idx => { S.dd-owner = 0; }
+    property <bool> toast-alive;
+    // Lista desplegable: sigue viva mientras se cierra.
+    property <int> dd-idx: S.dd-owner;
+    property <bool> dd-alive;
+    changed dd-idx => { if (S.dd-owner != 0) { root.dd-alive = true; } }
+    Timer { interval: 180ms; running: S.dd-owner == 0 && root.dd-alive; triggered => { root.dd-alive = false; } }
     property <int> tab-idx: S.tab;
     changed tab-idx => { S.dd-owner = 0; }
 
@@ -311,23 +321,24 @@ export component App inherits Window {
                 vertical-stretch: 1;
                 min-width: 0px;
                 min-height: 0px;
-                // Sueltas y no en un layout: Slint creaba la vista nueva
-                // mientras media la ventana, se llamaba a si mismo y se cerraba.
-                if S.tab == 0: Appear {
-                    instant: !S.settled;
-                    x: Theme.margin;
+                // Las dos vistas siempre existen, una al lado de la otra, y se
+                // deslizan: cambiar de pestana no deja ningun hueco. (Crearlas
+                // al vuelo dentro del layout, ademas, cerraba la app.)
+                property <float> at: S.tab;
+                animate at { duration: 420ms; easing: cubic-bezier(0.3, 1.14, 0.4, 1); }
+                DownloadView {
+                    x: Theme.margin - parent.at * parent.width;
                     y: 0px;
                     width: parent.width - 2 * Theme.margin;
                     height: parent.height - Theme.margin;
-                    DownloadView { width: 100%; height: 100%; }
+                    visible: parent.at < 0.999;
                 }
-                if S.tab == 1: Appear {
-                    instant: !S.settled;
-                    x: Theme.margin;
+                LocalView {
+                    x: Theme.margin + (1 - parent.at) * parent.width;
                     y: 0px;
                     width: parent.width - 2 * Theme.margin;
                     height: parent.height - Theme.margin;
-                    LocalView { width: 100%; height: 100%; }
+                    visible: parent.at > 0.001;
                 }
             }
         }
@@ -335,10 +346,16 @@ export component App inherits Window {
         AllModals { }
 
         // aviso flotante, centrado abajo
-        if S.toast-on: Rectangle {
+        property <bool> toast: S.toast-on;
+        changed toast => { if (S.toast-on) { root.toast-alive = true; } }
+        Timer { interval: 260ms; running: !S.toast-on && root.toast-alive; triggered => { root.toast-alive = false; } }
+        if root.toast-alive: Veil {
+            on: S.toast-on;
             width: Math.min(480px, toast-row.preferred-width);
             x: (parent.width - self.width) / 2;
-            y: parent.height - self.height - Theme.margin;
+            y: parent.height - self.height - Theme.margin + (self.shown ? 0px : 64px);
+            animate y { duration: 420ms; easing: ease-out-back; }
+            animate width { duration: 260ms; easing: ease-out; }
             height: 46px;
             border-radius: Pal.brutal ? 0px : 23px;
             border-width: Pal.border-w;
@@ -369,7 +386,9 @@ export component App inherits Window {
 
     // ---- desplegable compartido: se pinta dentro de la ventana (sin
     // PopupWindow) para que abrir/cerrar no deje zonas sin repintar.
-    if S.dd-owner != 0: ddl := Rectangle {
+    if root.dd-alive: ddl := Veil {
+        on: S.dd-owner != 0;
+        fade: 70ms;
         property <length> ph: Math.min(S.dd-options.length * Theme.control-h-sm + 12px, 280px);
         // Mismo ancho que su selector (las etiquetas de formato ya son cortas).
         property <length> pw: Math.min(S.dd-w, ddl.width - 12px);
@@ -377,6 +396,7 @@ export component App inherits Window {
 
         // Clic fuera del panel: cierra. La rueda no mueve la pagina de fondo.
         TouchArea {
+            enabled: S.dd-owner != 0;
             clicked => { S.dd-owner = 0; }
             scroll-event(e) => { return EventResult.accept; }
         }
@@ -387,9 +407,11 @@ export component App inherits Window {
             // se ve borroso (a 100 % ambos coinciden, por eso solo fallaba
             // en la pantalla del laptop).
             x: Math.round(Math.max(6px, Math.min(S.dd-x, ddl.width - ddl.pw - 6px)) / 1phx) * 1phx;
-            y: Math.round(Math.max(6px, ddl.top + ddl.ph <= ddl.height - 6px ? ddl.top : S.dd-y - 5px - ddl.ph) / 1phx) * 1phx;
+            y: Math.round(Math.max(6px, ddl.top + ddl.ph <= ddl.height - 6px ? ddl.top : S.dd-y - 5px - self.height) / 1phx) * 1phx;
             width: Math.round(ddl.pw / 1phx) * 1phx;
-            height: Math.round(ddl.ph / 1phx) * 1phx;
+            // Se despliega desde su selector.
+            height: Math.round((ddl.shown ? ddl.ph : ddl.ph * 0.35) / 1phx) * 1phx;
+            animate height { duration: 300ms; easing: cubic-bezier(0.25, 1.2, 0.4, 1); }
             // Opaco: el fondo semitransparente dejaba ver el texto de debajo y
             // las opciones parecian desenfocadas.
             background: Pal.panel;
@@ -401,13 +423,12 @@ export component App inherits Window {
             // Evita que un clic en el borde del panel cierre la lista.
             TouchArea { }
 
-            Flickable {
-                // Un Flickable no toma el tamano del padre por si solo: sin
-                // width/height explicitos su contenido (las opciones) queda
-                // recortado y la lista se ve vacia.
+            VScroll {
+                rail: 0px;
                 width: parent.width;
                 height: parent.height;
-                viewport-height: S.dd-options.length * Theme.control-h-sm + 12px;
+                Rectangle {
+                height: S.dd-options.length * Theme.control-h-sm + 12px;
                 for opt[i] in S.dd-options: Rectangle {
                     x: Math.round(6px / 1phx) * 1phx;
                     y: Math.round((6px + i * Theme.control-h-sm) / 1phx) * 1phx;
@@ -415,6 +436,7 @@ export component App inherits Window {
                     height: Math.round(Theme.control-h-sm / 1phx) * 1phx;
                     border-radius: Math.max(2px, Pal.radius-sm - 3px);
                     background: it.has-hover ? Pal.accent.with-alpha(0.22) : i == S.dd-current ? Pal.accent.with-alpha(0.12) : transparent;
+                    animate background { duration: 110ms; }
                     Text {
                         x: 11px;
                         y: 0px;
@@ -443,6 +465,7 @@ export component App inherits Window {
                             S.dd-pick-rev += 1;
                         }
                     }
+                }
                 }
             }
         }

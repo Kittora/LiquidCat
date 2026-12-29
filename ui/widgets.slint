@@ -100,12 +100,45 @@ export component Icon inherits Rectangle {
 // Canto de Liquid Glass alrededor de su padre (con la sombra por fuera). La
 // textura se reparte en nueve piezas a su resolucion real: con el nine-slice de
 // Slint los bordes se ampliaban con la escala de la pantalla y salian borrosos.
-// Entra con un fundido corto al crearse.
-export component Appear inherits Rectangle {
+// ---- movimiento
+// Entra con un fundido al crearse y sale igual al poner `on` en false (quien
+// lo usa lo mantiene vivo mientras se va). `shown` sirve para mover lo de dentro.
+export component Veil inherits Rectangle {
+    in property <bool> on: true;
     in property <bool> instant;
-    opacity: 0;
-    animate opacity { duration: root.instant ? 0ms : 170ms; easing: ease-out; }
-    init => { self.opacity = 1; }
+    property <bool> entered;
+    out property <bool> shown: (root.entered || root.instant) && root.on;
+    in property <duration> fade: 120ms;
+    // Casi 0, no 0: asi el primer cuadro (el caro: textos e imagenes) se pinta
+    // antes de que la animacion eche a andar y no se la come.
+    opacity: root.shown ? 1 : root.entered ? 0 : 0.004;
+    animate opacity { duration: root.fade; easing: ease-out; }
+    Timer { interval: 1ms; running: !root.entered; triggered => { root.entered = true; } }
+}
+
+// Ademas crece con un rebote corto.
+export component Pop inherits Veil {
+    transform-scale: root.shown ? 1 : 0.86;
+    animate transform-scale { duration: 380ms; easing: ease-out-back; }
+}
+
+// Contenido que se pliega en vertical en lugar de aparecer de golpe.
+export component Fold inherits Rectangle {
+    in property <bool> on;
+    vertical-stretch: 0;
+    min-width: 0px;
+    height: root.on ? inner.preferred-height : 0px;
+    animate height { duration: 300ms; easing: cubic-bezier(0.25, 1.15, 0.4, 1); }
+    opacity: root.on ? 1 : 0;
+    animate opacity { duration: 220ms; easing: ease-out; }
+    visible: root.opacity > 0;
+    // Quieto no recorta: las sombras de las tarjetas salen de su caja.
+    clip: root.height != inner.preferred-height;
+    inner := VerticalLayout {
+        y: 0px;
+        height: self.preferred-height;
+        @children
+    }
 }
 
 export component Glass inherits Rectangle {
@@ -188,6 +221,8 @@ export component Btn inherits Rectangle {
     border-color: !enabled ? Pal.line.with-alpha(Pal.a-border * 0.6) : (ta.has-hover ? Pal.accent : solid ? fill : Pal.line-strong.with-alpha(Math.min(1.0, Pal.a-border + 0.14)));
     animate background { duration: 120ms; }
     animate border-color { duration: 120ms; }
+    transform-scale: ta.pressed ? 0.94 : 1;
+    animate transform-scale { duration: 260ms; easing: ease-out-back; }
 
     if Pal.brutal && !ta.pressed: Rectangle { x: parent.width; y: 3px; width: 3px; height: parent.height; background: root.enabled ? Pal.hard-ctrl : Pal.hard-ctrl.with-alpha(0.4); }
     if Pal.brutal && !ta.pressed: Rectangle { x: 3px; y: parent.height; width: parent.width - 3px; height: 3px; background: root.enabled ? Pal.hard-ctrl : Pal.hard-ctrl.with-alpha(0.4); }
@@ -368,7 +403,14 @@ export component Select inherits Rectangle {
             size: 12px;
             tint: root.enabled ? Pal.warning : Pal.muted.with-alpha(0.55);
         }
-        Icon { name: "chevron-down"; size: 14px; tint: root.enabled ? Pal.accent : Pal.muted.with-alpha(0.55); }
+        VerticalLayout { alignment: center; Icon {
+            name: "chevron-down";
+            size: 14px;
+            height: 14px;
+            tint: root.enabled ? Pal.accent : Pal.muted.with-alpha(0.55);
+            transform-rotation: S.dd-owner == root.select-id && root.select-id != 0 ? 180deg : 0deg;
+            animate transform-rotation { duration: 260ms; easing: ease-out-back; }
+        } }
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -415,13 +457,17 @@ export component Check inherits Rectangle {
             border-width: Pal.material && !root.checked ? 2px : 1px;
             background: root.checked ? (root.enabled ? Pal.accent : Pal.muted.with-alpha(0.5)) : Pal.material ? transparent : Pal.input.with-alpha(root.enabled ? Pal.a-soft : Pal.a-soft * 0.55);
             border-color: (ta.has-hover && root.enabled) || root.checked ? (root.enabled ? Pal.accent : Pal.muted.with-alpha(0.5)) : Pal.material ? Pal.muted : Pal.line-strong.with-alpha(root.enabled ? Math.min(1.0, Pal.a-border + 0.12) : Pal.a-border * 0.55);
-            if root.checked: Icon {
+            animate background, border-color { duration: 140ms; }
+            transform-scale: ta.pressed ? 0.82 : 1;
+            animate transform-scale { duration: 280ms; easing: ease-out-back; }
+            if root.checked: Pop { Icon {
                 x: 2px;
                 width: 13px;
                 name: "check";
                 size: 13px;
+                height: parent.height;
                 tint: root.enabled ? Pal.on-accent : Pal.panel;
-            }
+            } }
         }
         Text {
             text: root.text;
@@ -486,6 +532,8 @@ export component Slide inherits Rectangle {
         // Material 3: pulgar macizo, sin aro.
         border-width: Pal.material ? 0px : 3px;
         border-color: root.enabled ? Pal.panel : Pal.panel.with-alpha(0.7);
+        transform-scale: ta.pressed ? 1.3 : ta.has-hover ? 1.12 : 1;
+        animate transform-scale { duration: 260ms; easing: ease-out-back; }
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -518,69 +566,47 @@ export component ProgressBar inherits Rectangle {
 }
 
 // ---------------------------------------------------------------- Scroll vertical con barra delgada
+// Se desplaza con inercia y rebota un poco al llegar a un extremo. No usa
+// Flickable porque ese mueve la rueda de golpe, sin animar.
 export component VScroll inherits Rectangle {
-    in-out property <length> viewport-y <=> fl.viewport-y;
-    out property <length> viewport-height <=> fl.viewport-height;
-    // Alto que pide el contenido (viewport-height nunca baja del alto visible).
-    out property <length> content-height: inner.preferred-height;
-    public function scroll-to-end() {
-        fl.viewport-y = Math.min(0px, root.height - fl.viewport-height);
-    }
-    // Vuelve al principio (p. ej. al cambiar de pestana).
-    public function reset() {
-        root.viewport-y = 0px;
-    }
-    // Si el contenido encoge (cambiar opciones, cerrar la vista previa...),
-    // el desplazamiento anterior dejaria la parte de arriba oculta.
-    public function clamp-view() {
-        let min-y = Math.min(0px, root.height - fl.viewport-height);
-        if (root.viewport-y < min-y) {
-            root.viewport-y = min-y;
-        }
-    }
-    changed height => { root.clamp-view(); }
-    // Propiedad local para poder observar los cambios de altura del contenido.
-    property <length> content-h: fl.viewport-height;
-    changed content-h => { root.clamp-view(); }
-    clip: true;
-    // El contenido del Flickable no debe imponer su altura al layout: el
-    // scroll tiene que encogerse al espacio disponible (si no, en los modales
-    // empuja el pie fuera de la ventana).
-    min-height: 0px;
-    min-width: 0px;
-    property <bool> needs: fl.viewport-height > root.height + 1px;
-    property <length> thumb-h: Math.max(32px, root.height * root.height / Math.max(1px, fl.viewport-height));
-    property <length> travel: Math.max(1px, root.height - thumb-h);
-    property <length> overflow: Math.max(1px, fl.viewport-height - root.height);
+    public function scroll-to-end() { root.goal = root.lowest; }
     // Ancho reservado a la derecha: la barra queda separada del borde de las
     // tarjetas en vez de pegada a ellas.
     in property <length> rail: 14px;
+    clip: true;
+    // El contenido no debe imponer su altura al layout: el scroll tiene que
+    // encogerse al espacio disponible.
+    min-height: 0px;
+    min-width: 0px;
+    property <length> full: inner.preferred-height;
+    property <length> lowest: Math.min(0px, root.height - root.full);
+    property <bool> needs: root.full > root.height + 1px;
+    // Adonde va; si el contenido encoge, nunca queda pasado del final.
+    property <length> goal;
+    property <length> target: Math.clamp(root.goal, root.lowest, 0px);
+    property <length> bump;
+    property <length> pos: root.target + root.bump;
+    animate pos { duration: bar.pressed ? 0ms : 340ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    property <length> thumb-h: Math.max(32px, root.height * root.height / Math.max(1px, root.full));
+    property <length> travel: Math.max(1px, root.height - root.thumb-h);
+    property <length> overflow: Math.max(1px, -root.lowest);
+    Timer { interval: 110ms; running: root.bump != 0px; triggered => { root.bump = 0px; } }
 
-    // Rueda del raton: el Flickable la gestiona de forma nativa (aunque
-    // `interactive` sea false), asi que este handler solo actua cuando el
-    // Flickable no consume el evento. Sin animacion: respuesta inmediata.
-    TouchArea {
-        width: parent.width - root.rail;
-        scroll-event(e) => {
-            if (root.needs) {
-                let next = Math.max(-root.overflow, Math.min(0px, fl.viewport-y + e.delta-y * Theme.wheel-step));
-                // En el borde: cede el evento al scroll padre (logs dentro de la pagina).
-                if (next == fl.viewport-y) { return EventResult.reject; }
-                fl.viewport-y = next;
-                return EventResult.accept;
-            }
-            return EventResult.reject;
-        }
-    }
-    fl := Flickable {
+    wheel := TouchArea {
         x: 0px;
+        y: root.pos;
         width: parent.width - root.rail;
-        // El Flickable debe ocupar exactamente el viewport. Sin altura propia
-        // puede crecer con el contenido y su zona de entrada invade el pie de
-        // los modales (los controles de abajo dejan de responder).
-        height: parent.height;
-        interactive: false;
+        height: Math.max(root.full, root.height);
+        scroll-event(e) => {
+            if (!root.needs || e.delta-y == 0px) { return EventResult.reject; }
+            let next = Math.clamp(root.target + e.delta-y * 1.8, root.lowest, 0px);
+            if (next == root.target) { root.bump = e.delta-y > 0px ? 18px : -18px; }
+            root.goal = next;
+            return EventResult.accept;
+        }
         inner := VerticalLayout {
+            y: 0px;
+            height: parent.height;
             alignment: start;
             @children
         }
@@ -596,7 +622,7 @@ export component VScroll inherits Rectangle {
     }
     if needs: Rectangle {
         x: parent.width - self.width - 4px;
-        y: Math.max(0px, Math.min(travel, -fl.viewport-y / overflow * travel));
+        y: Math.max(0px, Math.min(travel, -root.pos / root.overflow * root.travel));
         width: (bar.pressed || bar.has-hover) ? 6px : 4px;
         height: thumb-h;
         border-radius: 3px;
@@ -616,7 +642,7 @@ export component VScroll inherits Rectangle {
         }
         moved => {
             if (self.pressed) {
-                fl.viewport-y = Math.max(-root.overflow, Math.min(0px, fl.viewport-y - (self.mouse-y - self.grab) / root.travel * root.overflow));
+                root.goal = Math.max(-root.overflow, Math.min(0px, root.target - (self.mouse-y - self.grab) / root.travel * root.overflow));
                 self.grab = self.mouse-y;
             }
         }
@@ -721,7 +747,7 @@ export component Seg inherits Rectangle {
         height: root.height - 2 * root.inset;
         border-radius: Pal.material || (root.glass && !Pal.brutal) ? self.height / 2 : Pal.radius-sm;
         background: root.tint;
-        animate x { duration: 180ms; easing: ease-out; }
+        animate x, width { duration: 340ms; easing: cubic-bezier(0.3, 1.35, 0.5, 1); }
     }
     for o[i] in root.options: Text {
         x: root.inset + i * root.cell;
@@ -735,6 +761,7 @@ export component Seg inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
+        animate color { duration: 160ms; }
         ta := TouchArea { mouse-cursor: pointer; clicked => { root.current = i; root.selected(i); } }
     }
 }
@@ -757,13 +784,14 @@ export component Switch inherits VerticalLayout {
         Rectangle {
             x: root.checked ? parent.width - self.width - 4px : 4px;
             y: 4px;
-            width: 14px;
+            // Se estira mientras se pulsa, como los de Apple.
+            width: sw.pressed ? 18px : 14px;
             height: 14px;
             border-radius: Pal.brutal ? 0px : 7px;
             background: root.checked ? Pal.on-accent : Pal.text;
-            animate x { duration: 140ms; easing: ease-out; }
+            animate x, width { duration: 300ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
         }
-        TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+        sw := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
     }
 }
 
@@ -774,6 +802,8 @@ export component LinkBtn inherits Rectangle {
     in property <color> tint: Pal.accent;
     callback clicked();
     horizontal-stretch: 0;
+    transform-scale: ta.pressed ? 0.93 : 1;
+    animate transform-scale { duration: 260ms; easing: ease-out-back; }
     HorizontalLayout {
         alignment: center;
         spacing: 6px;

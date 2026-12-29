@@ -1,12 +1,14 @@
 import { Pal, Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { S } from "state.slint";
-import { Appear, Icon, Glass, Btn, Field, Select, Check, Switch, VScroll, FieldLabel } from "widgets.slint";
+import { Veil, Icon, Glass, Btn, Field, Select, Check, Switch, VScroll, FieldLabel } from "widgets.slint";
 import { Hub, Sheet, Box } from "hub.slint";
 
 
 // Contenedor base de un modal (fondo oscurecido + hoja de cristal).
-component ModalFrame inherits Appear {
+component ModalFrame inherits Veil {
+    // El registro trae su propio desplazamiento.
+    in property <bool> own-scroll;
     in property <string> title;
     in property <length> w: 680px;
     callback close();
@@ -22,6 +24,7 @@ component ModalFrame inherits Appear {
         }
     }
     panel := Sheet {
+        shown: root.shown;
         width: Math.min(root.w, root.width - 48px);
         height: Math.min(root.height - 48px, 700px);
         x: (root.width - self.width) / 2;
@@ -30,10 +33,10 @@ component ModalFrame inherits Appear {
             // La barra de desplazamiento va en el margen, para que las tarjetas
             // queden centradas en la hoja (el registro, 5, trae la suya dentro).
             padding: 21px;
-            padding-right: S.modal == 5 ? 21px : 7px;
+            padding-right: root.own-scroll ? 21px : 7px;
             spacing: 14px;
             HorizontalLayout {
-                padding-right: S.modal == 5 ? 0px : 14px;
+                padding-right: root.own-scroll ? 0px : 14px;
                 spacing: 16px;
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -61,7 +64,7 @@ component ModalFoot inherits VerticalLayout {
     // sobrante con el contenido, dejando los botones enormes.
     vertical-stretch: 0;
     HorizontalLayout {
-        padding-right: S.modal == 5 ? 0px : 14px;
+        padding-right: 14px;
         spacing: 10px;
         alignment: end;
         // Altura fija de una fila de botones: evita que se estiren en vertical.
@@ -72,11 +75,40 @@ component ModalFoot inherits VerticalLayout {
 
 // ======================================================================
 export component AllModals inherits Rectangle {
+    // Cada ventana sigue viva mientras dura su salida.
+    property <int> modal: S.modal;
+    property <int> last-modal;
+    property <int> dlg: S.dlg;
+    property <int> last-dlg;
+    property <bool> dep: S.dep-show;
+    property <bool> last-dep;
+    property <bool> upd: S.update-show;
+    property <bool> last-upd;
+    property <bool> leaving;
+    changed modal => { if (S.modal != 0) { root.last-modal = S.modal; } else { root.leaving = true; } }
+    changed dlg => { if (S.dlg != 0) { root.last-dlg = S.dlg; } else { root.leaving = true; } }
+    changed dep => { if (S.dep-show) { root.last-dep = true; } else { root.leaving = true; } }
+    changed upd => { if (S.update-show) { root.last-upd = true; } else { root.leaving = true; } }
+    Timer {
+        interval: 210ms;
+        running: root.leaving;
+        triggered => {
+            root.leaving = false;
+            root.last-modal = S.modal;
+            root.last-dlg = S.dlg;
+            root.last-dep = S.dep-show;
+            root.last-upd = S.update-show;
+        }
+    }
     // Ajustes, Wiki y Creditos (ui/hub.slint)
-    if S.modal == 1: Hub { }
+    // Es la mas pesada: se prepara al rato de abrir la app y ya no se destruye.
+    property <bool> hub-ready;
+    Timer { interval: 700ms; running: S.launch == 0 && !root.hub-ready; triggered => { root.hub-ready = true; } }
+    if root.hub-ready || root.last-modal == 1: Hub { on: S.modal == 1; visible: root.last-modal == 1 || S.modal == 1; }
 
     // ---------------------------------------------------------------- Historial
-    if S.modal == 4: ModalFrame {
+    if root.last-modal == 4: ModalFrame {
+        on: S.modal == 4;
         title: T.hist-title;
         w: 820px;
         close => { S.modal = 0; }
@@ -121,7 +153,9 @@ export component AllModals inherits Rectangle {
     }
 
     // ---------------------------------------------------------------- Registro tecnico
-    if S.modal == 5: ModalFrame {
+    if root.last-modal == 5: ModalFrame {
+        on: S.modal == 5;
+        own-scroll: true;
         title: T.act-log-title;
         w: 820px;
         close => { S.modal = 0; }
@@ -174,10 +208,12 @@ export component AllModals inherits Rectangle {
     }
 
     // ---------------------------------------------------------------- Dependencias (progreso / primer inicio)
-    if S.dep-show: Rectangle {
+    if root.last-dep: dep-veil := Veil {
+        on: S.dep-show;
         background: #03081099;
         TouchArea { }
         Sheet {
+            shown: dep-veil.shown;
             // Alto segun el contenido (mensajes de error largos) y opaco.
             width: 440px;
             height: Math.min(dep-lay.preferred-height, parent.height - 40px);
@@ -221,6 +257,7 @@ export component AllModals inherits Rectangle {
                         x: 0px;
                         width: parent.width * Math.max(0.0, Math.min(1.0, S.dep-progress));
                         background: S.dep-result == 1 ? Pal.success : S.dep-result == 2 ? Pal.danger : @linear-gradient(90deg, Pal.accent 0%, Pal.accent2 100%);
+                        animate width { duration: 180ms; }
                     }
                 }
                 HorizontalLayout {
@@ -236,7 +273,8 @@ export component AllModals inherits Rectangle {
     // ---------------------------------------------------------------- Novedades de la nueva version
     // Popup pequeno (no ocupa la ventana): los puntos destacados de la release
     // y un boton para ir a descargarla. Se cierra al pulsar fuera.
-    if S.update-show: Rectangle {
+    if root.last-upd: upd-veil := Veil {
+        on: S.update-show;
         background: #03081066;
         TouchArea {
             clicked => {
@@ -247,6 +285,7 @@ export component AllModals inherits Rectangle {
             }
         }
         upd-panel := Sheet {
+            shown: upd-veil.shown;
             width: Math.min(380px, parent.width - 40px);
             height: Math.min(upd-lay.preferred-height, parent.height - 40px);
             x: Math.round((parent.width - self.width) / 2 / 1phx) * 1phx;
@@ -319,13 +358,15 @@ export component AllModals inherits Rectangle {
     }
 
     // ---------------------------------------------------------------- Dialogo generico
-    if S.dlg != 0: Rectangle {
+    if root.last-dlg != 0: dlg-veil := Veil {
+        on: S.dlg != 0;
         background: #03081099;
         TouchArea { }
         Sheet {
+            shown: dlg-veil.shown;
             // El alto sale del contenido: con un mensaje largo el boton se
             // salia del panel. Opaco para que no se lea lo de detras.
-            width: S.dlg == 6 ? 580px : S.dlg == 3 ? 460px : 440px;
+            width: root.last-dlg == 6 ? 580px : root.last-dlg == 3 ? 460px : 440px;
             height: Math.min(dlg-lay.preferred-height, parent.height - 40px);
             x: Math.round((parent.width - self.width) / 2 / 1phx) * 1phx;
             y: Math.round((parent.height - self.height) / 2 / 1phx) * 1phx;
@@ -339,7 +380,7 @@ export component AllModals inherits Rectangle {
                         width: 36px;
                         height: 36px;
                         border-radius: 18px;
-                        background: S.dlg == 3 ? Pal.danger : S.dlg == 2 ? Pal.success : Pal.accent;
+                        background: root.last-dlg == 3 ? Pal.danger : root.last-dlg == 2 ? Pal.success : Pal.accent;
                         Icon {
                             // Fuera de un layout min/max-width no se aplican: sin
                             // tamano explicito el Icon medía 36px y x/y daban 0.
@@ -347,20 +388,20 @@ export component AllModals inherits Rectangle {
                             height: 18px;
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
-                            name: S.dlg == 3 ? "error" : S.dlg == 2 ? "check" : S.dlg == 4 ? "warning" : "info";
+                            name: root.last-dlg == 3 ? "error" : root.last-dlg == 2 ? "check" : root.last-dlg == 4 ? "warning" : "info";
                             size: 18px;
-                            tint: S.dlg == 3 ? #ffffff : Pal.on-accent;
+                            tint: root.last-dlg == 3 ? #ffffff : Pal.on-accent;
                         }
                     }
                 }
                 Text { text: S.dlg-title; color: Pal.text; font-size: 14px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
                 if S.dlg-msg != "": Text { text: S.dlg-msg; color: Pal.muted; font-size: 12.5px; horizontal-alignment: center; wrap: word-wrap; }
-                if S.dlg == 5: Field {
+                if root.last-dlg == 5: Field {
                     text <=> S.dlg-input;
                     accepted(t) => { S.dialog-accept(S.dlg-action, t); }
                 }
                 // Varias lineas (un enlace por linea): Enter salta de linea.
-                if S.dlg == 6: Rectangle {
+                if root.last-dlg == 6: Rectangle {
                     height: 190px;
                     border-radius: Pal.radius-sm;
                     border-width: Pal.border-w;
@@ -405,12 +446,12 @@ export component AllModals inherits Rectangle {
                     alignment: center;
                     spacing: 10px;
                     padding-top: 6px;
-                    if S.dlg == 6: Btn { kind: "secondary"; icon: "folder"; text: T.batch-load; clicked => { S.batch-load-file(); } }
-                    if S.dlg >= 4: Btn { kind: "secondary"; text: T.btn-cancel; clicked => { S.dialog-cancel(); } }
+                    if root.last-dlg == 6: Btn { kind: "secondary"; icon: "folder"; text: T.batch-load; clicked => { S.batch-load-file(); } }
+                    if root.last-dlg >= 4: Btn { kind: "secondary"; text: T.btn-cancel; clicked => { S.dialog-cancel(); } }
                     Btn {
                         kind: "primary";
                         min-width: 120px;
-                        text: S.dlg == 6 ? T.batch-add : S.dlg >= 4 ? "OK" : T.btn-close;
+                        text: root.last-dlg == 6 ? T.batch-add : root.last-dlg >= 4 ? "OK" : T.btn-close;
                         clicked => { S.dialog-accept(S.dlg-action, S.dlg-input); }
                     }
                 }

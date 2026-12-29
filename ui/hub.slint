@@ -1,13 +1,17 @@
 import { Pal, Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { S } from "state.slint";
-import { Appear, Icon, Glass, Btn, LinkBtn, Select, Switch, VScroll } from "widgets.slint";
+import { Veil, Pop, Icon, Glass, Btn, LinkBtn, Select, Switch, VScroll } from "widgets.slint";
 
 // Ajustes, Wiki y Creditos: una sola hoja con la navegacion a la izquierda.
 
 // Hoja de cristal: opaca, para que no se lea lo de detras, pero con el mismo
 // fondo difuminado de la ventana bajo el vidrio.
 export component Sheet inherits Rectangle {
+    // Entra con rebote y se encoge al cerrarse.
+    in property <bool> shown: true;
+    transform-scale: root.shown ? 1 : 0.88;
+    animate transform-scale { duration: root.shown ? 420ms : 200ms; easing: ease-out-back; }
     background: Pal.brutal ? Pal.panel : transparent;
     border-width: Pal.brutal ? Pal.border-w : 0px;
     border-color: Pal.line-strong;
@@ -60,7 +64,10 @@ component NavItem inherits Rectangle {
     property <bool> on: S.page == root.page;
     height: 38px;
     border-radius: Pal.brutal ? 0px : 13px;
-    background: root.on ? Pal.text.with-alpha(0.13) : ta.has-hover ? Pal.text.with-alpha(0.06) : transparent;
+    // (la seleccion es una sola pieza que se desliza, en Hub)
+    background: !root.on && ta.has-hover ? Pal.text.with-alpha(0.06) : transparent;
+    transform-scale: ta.pressed ? 0.96 : 1;
+    animate transform-scale { duration: 260ms; easing: ease-out-back; }
     animate background { duration: 140ms; }
     HorizontalLayout {
         padding-left: 7px;
@@ -148,7 +155,7 @@ component Topic inherits Rectangle {
     in property <bool> last;
     property <bool> open: S.wiki-open == root.idx;
     height: 50px + (root.open ? txt.preferred-height + 18px : 0px);
-    animate height { duration: 220ms; easing: ease-in-out; }
+    animate height { duration: 320ms; easing: cubic-bezier(0.25, 1.15, 0.4, 1); }
     clip: true;
     HorizontalLayout {
         y: 0px;
@@ -216,6 +223,8 @@ component ThemeTile inherits Rectangle {
     in property <bool> on;
     callback clicked();
     height: 98px;
+    transform-scale: ta.pressed ? 0.94 : ta.has-hover ? 1.035 : 1;
+    animate transform-scale { duration: 300ms; easing: ease-out-back; }
     Rectangle {
         x: 0px;
         y: 0px;
@@ -243,7 +252,20 @@ component ThemeTile inherits Rectangle {
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-component Page inherits Appear {
+// Las secciones se deslizan como las pestanas: la nueva empuja a la anterior,
+// sin textos encimados ni un instante vacio entre las dos.
+component Page inherits Rectangle {
+    in property <int> idx;
+    in property <int> before;
+    in property <int> now;
+    // 0 recien elegida, 1 en su sitio. Lo comparten las dos que se mueven: una
+    // propiedad propia no se anima mientras la pagina esta oculta.
+    in property <float> t;
+    property <float> way: root.now > root.before ? 1 : -1;
+    width: 100%;
+    height: 100%;
+    y: root.idx == root.now ? (1 - root.t) * root.way * root.height : -root.t * root.way * root.height;
+    visible: root.idx == root.now || (root.idx == root.before && root.t < 0.999);
     VScroll {
         rail: 24px;
         VerticalLayout {
@@ -254,7 +276,21 @@ component Page inherits Appear {
     }
 }
 
-export component Hub inherits Appear {
+export component Hub inherits Veil {
+    // Seccion de la que se viene: es la unica que se ve salir.
+    property <int> page: S.page;
+    property <int> now;
+    init => { root.now = S.page; }
+    property <int> before: -1;
+    property <int> turns;
+    property <float> at: root.turns;
+    animate at { duration: 400ms; easing: cubic-bezier(0.3, 1.1, 0.4, 1); }
+    changed page => {
+        root.before = root.now;
+        root.now = S.page;
+        // Al abrir en otra seccion no hay nada que deslizar.
+        if (root.shown) { root.turns += 1; } else { root.before = -1; }
+    }
     background: #03081099;
     property <[string]> titles: [T.set-theme, T.set-prefs, T.nav-deps, T.about-title, T.wiki-title, T.credit-title];
     // Cierra solo si el clic cae fuera de la hoja.
@@ -264,6 +300,7 @@ export component Hub inherits Appear {
         }
     }
     sheet := Sheet {
+        shown: root.shown;
         width: Math.min(960px, root.width - 48px);
         height: Math.min(660px, root.height - 48px);
         x: (root.width - self.width) / 2;
@@ -279,6 +316,15 @@ export component Hub inherits Appear {
             background: Pal.brutal ? Pal.input : Pal.bg.with-alpha(0.34);
             border-width: 1px;
             border-color: Pal.brutal ? Pal.line : Pal.text.with-alpha(0.07);
+            Rectangle {
+                x: 10px;
+                y: 73px + S.page * 41px + (S.page > 3 ? 17px : 0px);
+                width: parent.width - 20px;
+                height: 38px;
+                border-radius: Pal.brutal ? 0px : 13px;
+                background: Pal.text.with-alpha(0.13);
+                animate y { duration: 380ms; easing: cubic-bezier(0.3, 1.3, 0.5, 1); }
+            }
             VerticalLayout {
                 padding: 10px;
                 spacing: 3px;
@@ -307,7 +353,7 @@ export component Hub inherits Appear {
                     height: 30px;
                     alignment: center;
                     spacing: 18px;
-                    LinkBtn { icon: "github"; text: T.credit-btn-repo; tint: Pal.muted; clicked => { S.open-link("https://github.com/Kittora/LiquidCat"); } }
+                    LinkBtn { icon: "discord"; text: T.credit-btn-discord; tint: Pal.muted; clicked => { S.soon("discord"); } }
                 }
             }
         }
@@ -316,12 +362,17 @@ export component Hub inherits Appear {
         Text { x: 246px; y: 16px; height: 42px; width: parent.width - 246px - 70px; text: root.titles[S.page]; color: Pal.text; font-size: 23px; font-weight: 700; vertical-alignment: center; overflow: elide; }
         Btn { x: parent.width - self.width - 18px; y: 20px; width: 34px; height: 34px; icon-only: true; icon: "x"; clicked => { S.modal = 0; } }
         body := Rectangle {
+            clip: true;
             x: 246px;
             y: 70px;
             width: parent.width - 246px;
             height: parent.height - 70px - 6px;
 
-            if S.page == 0: Page {
+            Page {
+                idx: 0;
+                before: root.before;
+                now: root.now;
+                t: Math.max(root.before < 0 ? 1 : 0, root.at - root.turns + 1);
                 Rectangle {
                     property <length> cw: (self.width - 48px) / 5;
                     height: 106px * 3;
@@ -344,7 +395,11 @@ export component Hub inherits Appear {
                 }
             }
 
-            if S.page == 1: Page {
+            Page {
+                idx: 1;
+                before: root.before;
+                now: root.now;
+                t: Math.max(root.before < 0 ? 1 : 0, root.at - root.turns + 1);
                 Group {
                     Item {
                         text: T.set-lang-label;
@@ -375,7 +430,11 @@ export component Hub inherits Appear {
                 }
             }
 
-            if S.page == 2: Page {
+            Page {
+                idx: 2;
+                before: root.before;
+                now: root.now;
+                t: Math.max(root.before < 0 ? 1 : 0, root.at - root.turns + 1);
                 Text { text: T.set-deps-hint; color: Pal.muted; font-size: 12.5px; wrap: word-wrap; }
                 for d in S.deps: Box { VerticalLayout {
                     padding: 16px;
@@ -410,11 +469,15 @@ export component Hub inherits Appear {
                 } }
             }
 
-            if S.page == 3: Page {
+            Page {
+                idx: 3;
+                before: root.before;
+                now: root.now;
+                t: Math.max(root.before < 0 ? 1 : 0, root.at - root.turns + 1);
                 Box { VerticalLayout {
                     padding: 30px;
                     spacing: 6px;
-                    HorizontalLayout { alignment: center; Image { width: 116px; height: 116px; source: S.logo; image-fit: contain; } }
+                    HorizontalLayout { alignment: center; Image { width: 116px; height: 116px; source: S.logo-big; image-fit: contain; } }
                     Text { text: "LiquidCat"; color: Pal.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
                     HorizontalLayout {
                         alignment: center;
@@ -449,10 +512,13 @@ export component Hub inherits Appear {
                     WebItem { text: T.about-notes; note: "github.com/Kittora/LiquidCat"; url: "https://github.com/Kittora/LiquidCat/releases/tag/v" + S.app-version; }
                     WebItem { last: true; text: T.credit-btn-repo; note: T.credit-license + ": GPL-3.0"; url: "https://github.com/Kittora/LiquidCat"; }
                 }
-                HorizontalLayout { alignment: center; LinkBtn { icon: "discord"; text: T.credit-btn-discord; tint: Pal.muted; clicked => { S.soon("discord"); } } }
             }
 
-            if S.page == 4: Page {
+            Page {
+                idx: 4;
+                before: root.before;
+                now: root.now;
+                t: Math.max(root.before < 0 ? 1 : 0, root.at - root.turns + 1);
                 Text { text: T.wiki-intro; color: Pal.text.with-alpha(0.76); font-size: 13px; wrap: word-wrap; }
                 Group {
                     Topic { idx: 0; icon: "link"; tint: Pal.c-layers; text: T.wiki-h-quick; body: T.wiki-p-quick; }
@@ -476,7 +542,11 @@ export component Hub inherits Appear {
                 }
             }
 
-            if S.page == 5: Page {
+            Page {
+                idx: 5;
+                before: root.before;
+                now: root.now;
+                t: Math.max(root.before < 0 ? 1 : 0, root.at - root.turns + 1);
                 HorizontalLayout {
                     spacing: 14px;
                     Author { avatar: @image-url("../assets/credits/xjuanfxx.png"); name: "JuanFX"; user: "xjuanfxx"; role: T.credit-main-role; }
