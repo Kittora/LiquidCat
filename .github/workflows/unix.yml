@@ -8,6 +8,10 @@ on:
     branches: [main, master, "build/**"]
   workflow_dispatch:
 
+# Solo leer el codigo: la compilacion no necesita nada mas.
+permissions:
+  contents: read
+
 jobs:
   linux:
     # Ubuntu 22.04: glibc mas antigua, asi el binario funciona en mas distros.
@@ -38,7 +42,7 @@ jobs:
           key: linux-${{ matrix.arch }}
 
       - name: Compilar (release)
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Empaquetar
         run: |
@@ -79,7 +83,7 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Compilar (release)
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Empaquetar LiquidCat.app
         run: |

@@ -185,17 +185,28 @@ pub fn subtitle_codec(ext: &str) -> Option<&'static str> {
     }
 }
 
-/// Ajusta los tiempos de un .srt a la velocidad del video.
-pub fn rescale_srt(text: &str, speed: f64) -> String {
-    let stamp = |t: &str| -> Option<String> {
-        let ms = crate::jobs::parse_secs(&t.trim().replace(',', "."))? * 1000.0 / speed;
-        let ms = ms.round() as u64;
-        Some(format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000))
+/// Ajusta los tiempos de un .srt al recorte y la velocidad del video. Lo que
+/// queda fuera del recorte se quita.
+pub fn retime_srt(text: &str, (start, end): (f64, Option<f64>), speed: f64) -> String {
+    let secs = |t: &str| crate::jobs::parse_secs(&t.split_whitespace().next()?.replace(',', "."));
+    let stamp = |t: f64| {
+        let ms = ((t - start).max(0.0) * 1000.0 / speed).round() as u64;
+        format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
     };
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        let new = line.split_once("-->").and_then(|(a, b)| Some(format!("{} --> {}", stamp(a)?, stamp(b)?)));
-        out.push_str(new.as_deref().unwrap_or(line));
+    let (mut out, mut n) = (String::with_capacity(text.len()), 0);
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    for block in text.split("\n\n") {
+        let mut lines = block.trim_matches('\n').lines().skip_while(|l| !l.contains("-->"));
+        let Some((a, b)) = lines.next().and_then(|l| l.split_once("-->")).and_then(|(a, b)| Some((secs(a)?, secs(b)?))) else { continue };
+        if b <= start || end.is_some_and(|e| a >= e) {
+            continue;
+        }
+        n += 1;
+        out.push_str(&format!("{n}\n{} --> {}\n", stamp(a), stamp(end.map_or(b, |e| b.min(e)))));
+        lines.for_each(|l| {
+            out.push_str(l);
+            out.push('\n');
+        });
         out.push('\n');
     }
     out
@@ -221,9 +232,11 @@ mod tests {
     }
 
     #[test]
-    fn subtitles_follow_speed() {
-        let s = "1\n00:00:02,000 --> 00:01:05,500\nHola --> mundo\n";
-        assert_eq!(rescale_srt(s, 2.0), "1\n00:00:01,000 --> 00:00:32,750\nHola --> mundo\n");
+    fn subtitles_follow_speed_and_trim() {
+        let s = "1\r\n00:00:02,000 --> 00:01:05,500\r\nHola --> mundo\r\n\r\n2\n00:02:00,000 --> 00:02:03,000\nfin\n";
+        assert!(retime_srt(s, (0.0, None), 2.0).starts_with("1\n00:00:01,000 --> 00:00:32,750\nHola --> mundo\n\n2\n00:01:00,000"));
+        assert_eq!(retime_srt(s, (60.0, Some(100.0)), 1.0), "1\n00:00:00,000 --> 00:00:05,500\nHola --> mundo\n\n");
+        assert_eq!(retime_srt(s, (110.0, Some(121.0)), 1.0), "1\n00:00:10,000 --> 00:00:11,000\nfin\n\n");
     }
 
     /// Codifica de verdad cada combinacion por CPU. Necesita ffmpeg:

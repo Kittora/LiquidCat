@@ -3,7 +3,7 @@
 export struct LogLine { text: string, level: int }          // 0 normal, 1 comando, 2 ok, 3 error, 4 info
 export struct QItem { id: int, title: string, status: int, output: string, note: string, detail: string, kind: int, thumb: image, has-thumb: bool }   // 0 espera, 1 procesando, 2 listo, 3 fallo
 // Fila de calidad: idx es la posicion en quality-idx, o -1 para solo audio.
-export struct QRow { idx: int, detail: string, size: string }
+export struct QRow { name: string, idx: int, detail: string, size: string }
 export struct HItem { name: string, path: string, meta: string, thumb: image, has-thumb: bool }
 export struct DepInfo { key: string, name: string, installed: bool, version: string, path: string }
 export struct ThemeEntry { id: string, name: string, c1: color, c2: color, c3: color }
@@ -96,6 +96,10 @@ export global S {
 
     in-out property <int> mode-idx: 0;
     in-out property <int> quality-idx: 1;
+    // La fila que se va a bajar de verdad: si se pide 4K y el video llega a
+    // 1080p, es la de 1080p (la preferencia no cambia).
+    in property <int> quality-fit;
+    in property <string> quality-fit-name;
     in-out property <[string]> video-opts;
     in-out property <int> video-idx: 0;
     in-out property <[string]> audio-opts;

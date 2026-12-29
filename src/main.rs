@@ -12,6 +12,7 @@ mod lang;
 mod glass;
 mod launcher;
 mod output;
+mod proc;
 mod media;
 mod notify;
 #[cfg(windows)]
@@ -70,9 +71,12 @@ fn main() {
     }
     let app = App::new().expect("no se pudo crear la ventana");
     let core = core::Core::new(app.as_weak());
+    if launcher::SUPPORTED && core.cfg.lock().unwrap().pref_bool("launcher", true) {
+        launcher::warm_up();
+    }
     core::init_models(&app);
     let first_run = core.cfg.lock().unwrap().prefs.get("dl_settings").is_none();
-    cookies::clean_leftovers();
+    util::clean_leftovers();
     ui_bridge::load_initial(&core, &app);
     ui_bridge::setup(&core, &app);
     ui_bridge::dev_url(&app);
@@ -97,6 +101,14 @@ fn main() {
         }
     }
     app.run().expect("error en el bucle de eventos");
+    // Con algo a medias: se corta y se espera a que borre lo que dejo sin
+    // terminar (si no, quedaban ffmpeg trabajando solo y un video roto).
+    let _ = app.hide();
+    jobs::cancel_all(&core);
+    let closing = std::time::Instant::now();
+    while core.running.load(std::sync::atomic::Ordering::SeqCst) && closing.elapsed().as_secs() < 4 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     // Cerrada enseguida, pero sin fallar: que no cuente como arranque roto.
     #[cfg(windows)]
     if let Some(state) = render_state {

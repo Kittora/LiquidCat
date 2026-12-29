@@ -7,6 +7,10 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+# Solo leer el codigo: la compilacion no necesita nada mas.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
@@ -18,7 +22,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Compilar (release)
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Clippy
         run: cargo clippy --all-targets

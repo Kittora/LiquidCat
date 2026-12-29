@@ -22,14 +22,18 @@ fn full_rect(app: &App) -> Option<(winit::dpi::PhysicalPosition<i32>, winit::dpi
         .with_winit_window(|w| {
             let m = w.primary_monitor().or_else(|| w.current_monitor())?;
             let (scale, screen, origin) = (m.scale_factor(), m.size(), m.position());
-            let fw = (FULL_W * scale).min(screen.width as f64 * 0.94).round();
-            let fh = (FULL_H * scale).min(screen.height as f64 * 0.93).round();
-            // En vertical se centra en el area que deja libre la barra de tareas.
-            let x = origin.x as f64 + (screen.width as f64 - fw) / 2.0;
-            let y = origin.y as f64 + ((screen.height as f64 - 48.0 * scale - fh) / 2.0).max(0.0);
-            Some((winit::dpi::PhysicalPosition::new(x.round() as i32, y.round() as i32), winit::dpi::PhysicalSize::new(fw as u32, fh as u32)))
+            Some(full_in(scale, (screen.width as f64, screen.height as f64), (origin.x as f64, origin.y as f64)))
         })
         .flatten()
+}
+
+fn full_in(scale: f64, screen: (f64, f64), origin: (f64, f64)) -> (winit::dpi::PhysicalPosition<i32>, winit::dpi::PhysicalSize<u32>) {
+    let fw = (FULL_W * scale).min(screen.0 * 0.94).round();
+    let fh = (FULL_H * scale).min(screen.1 * 0.93).round();
+    // En vertical se centra en el area que deja libre la barra de tareas.
+    let x = origin.0 + (screen.0 - fw) / 2.0;
+    let y = origin.1 + ((screen.1 - 48.0 * scale - fh) / 2.0).max(0.0);
+    (winit::dpi::PhysicalPosition::new(x.round() as i32, y.round() as i32), winit::dpi::PhysicalSize::new(fw as u32, fh as u32))
 }
 
 /// Ventana completa desde el principio, sin lanzador.
@@ -47,7 +51,7 @@ fn open_full(app: &App) {
 mod bar {
     use super::*;
     use crate::Pal;
-    use plate::{Canvas, Content, Desk, Growth, Look, Picture, Rect};
+    use plate::{Canvas, Content, Desk, Entrance, Growth, Look, Picture, Rect};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::cell::RefCell;
     use std::ffi::c_void;
@@ -89,7 +93,8 @@ mod bar {
     }
 
     thread_local! {
-        static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) };
+        static DESK: RefCell<Option<std::thread::JoinHandle<Option<Desk>>>> = const { RefCell::new(None) };
+        static ENTRANCE: RefCell<Option<Entrance>> = const { RefCell::new(None) };
         static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
     }
 
@@ -101,8 +106,25 @@ mod bar {
         }
     }
 
+    /// La imagen del escritorio tarda lo suyo: se toma mientras se prepara el
+    /// resto de la app.
     pub fn capture() {
-        DESK.with(|d| *d.borrow_mut() = Desk::capture());
+        DESK.with(|d| *d.borrow_mut() = Some(std::thread::spawn(Desk::capture)));
+    }
+
+    fn middle(pos: winit::dpi::PhysicalPosition<i32>, size: winit::dpi::PhysicalSize<u32>) -> (f32, f32) {
+        (pos.x as f32 + size.width as f32 / 2.0, pos.y as f32 + size.height as f32 / 2.0)
+    }
+
+    /// El cristal entra ya, sin esperar a la ventana de la app.
+    pub fn enter(app: &App) {
+        let Some(desk) = DESK.with(|d| d.borrow_mut().take()).and_then(|d| d.join().ok()).flatten() else { return };
+        let (w, h, k) = plate::screen();
+        let (pos, size) = full_in(k as f64, (w as f64, h as f64), (0.0, 0.0));
+        let rect = centered(app, middle(pos, size), app.get_bar_h(), k);
+        // La placa mas grande que hara falta antes de crecer: la tarjeta.
+        let room = (app.get_bar_w() * k, app.get_card_h() * k);
+        ENTRANCE.with(|e| *e.borrow_mut() = Entrance::start(desk, look(app, 0.0, k), rect, room));
     }
 
     /// winit conserva el marco del sistema aunque no se vea (sirve para la
@@ -121,7 +143,7 @@ mod bar {
         }
     }
 
-    fn look(app: &App, video: f32) -> Look {
+    fn look(app: &App, video: f32, scale: f32) -> Look {
         let (p, s) = (app.global::<Pal>(), app.global::<S>());
         let rgb = |c: slint::Color| [c.red() as f32, c.green() as f32, c.blue() as f32];
         let brutal = p.get_brutal();
@@ -130,7 +152,7 @@ mod bar {
         let shows = s.get_bg_on() && s.get_pref_tint() && !brutal;
         let video = if shows && s.get_bg_on() { s.get_bg_image().to_rgba8().map(|b| (Picture::from_rgba(b.as_bytes(), b.width() as usize, b.height() as usize), video)) } else { None };
         let ambient = if brutal { None } else { p.get_ambient().to_rgba8().map(|b| Picture::from_rgba(b.as_bytes(), b.width() as usize, b.height() as usize)) };
-        Look { panel, ambient, hard, light: panel.iter().sum::<f32>() > 3.0 * 140.0, radius: RADIUS, scale: app.window().scale_factor(), video }
+        Look { panel, ambient, hard, light: panel.iter().sum::<f32>() > 3.0 * 140.0, radius: RADIUS, scale, video }
     }
 
     impl Bar {
@@ -251,6 +273,7 @@ mod bar {
         let Some(bar) = BAR.with(|b| b.borrow_mut().take()) else { return };
         bar.timer.stop();
         unsafe { SetWindowPos(bar.main, std::ptr::null_mut(), r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOZORDER | SWP_NOACTIVATE) };
+        app.set_placed(true);
         app.window().request_redraw();
         if let Some(g) = &bar.growth {
             g.placed();
@@ -258,8 +281,7 @@ mod bar {
         app.invoke_grown_done();
     }
 
-    fn centered(app: &App, around: (f32, f32), h: f32) -> Rect {
-        let k = app.window().scale_factor();
+    fn centered(app: &App, around: (f32, f32), h: f32, k: f32) -> Rect {
         let (w, h) = ((app.get_bar_w() * k).round(), (h * k).round());
         Rect { x: (around.0 - w / 2.0).round(), y: (around.1 - h / 2.0).round(), w, h }
     }
@@ -268,18 +290,15 @@ mod bar {
     pub fn open(app: &App) -> bool {
         let (Some(main), Some((pos, size))) = (hwnd(app), full_rect(app)) else { return false };
         let k = app.window().scale_factor();
-        // La placa mas grande que hara falta antes de crecer: la tarjeta.
-        let canvas = Canvas::new(app.get_bar_w() * k, app.get_card_h() * k, k);
-        let (Some(desk), Some(plate), Some(canvas)) = (DESK.with(|d| d.borrow_mut().take()), plate::Window::new(), canvas) else {
+        let Some((desk, canvas, plate)) = ENTRANCE.with(|e| e.borrow_mut().take()).and_then(Entrance::finish) else {
             // Sin escritorio que mostrar no hay cristal: ventana completa.
             app.global::<S>().set_launch(2);
             open_full(app);
             return true;
         };
         frame(main, false);
-        let mid = (pos.x as f32 + size.width as f32 / 2.0, pos.y as f32 + size.height as f32 / 2.0);
-        let rect = centered(app, mid, app.get_bar_h());
-        let mut bar = Bar { desk: Some(desk), look: look(app, 0.0), canvas, plate, growth: None, main, rect, from: rect, to: rect, step: Step::Still, since: Instant::now(), video: 0.0, timer: slint::Timer::default() };
+        let rect = centered(app, middle(pos, size), app.get_bar_h(), k);
+        let mut bar = Bar { desk: Some(desk), look: look(app, 0.0, k), canvas, plate, growth: None, main, rect, from: rect, to: rect, step: Step::Still, since: Instant::now(), video: 0.0, timer: slint::Timer::default() };
         let i = bar.inset(app);
         // Primero toma su tamano fuera de la pantalla; entra ya dibujada.
         unsafe { SetWindowPos(main, std::ptr::null_mut(), 0, 0, rect.w as i32 - 2 * i, rect.h as i32 - 2 * i, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
@@ -290,6 +309,14 @@ mod bar {
                 bar.paint(&a);
                 bar.plate.stack(bar.main);
                 BAR.with(|b| *b.borrow_mut() = Some(bar));
+                // Cuando ya se pinto en su sitio: ese primer cuadro es lento y
+                // se comeria la animacion.
+                let w = a.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(40), move || {
+                    if let Some(a) = w.upgrade() {
+                        a.set_bar_in(true);
+                    }
+                });
                 a.invoke_focus_link();
                 changed(&a);
             }
@@ -305,13 +332,13 @@ mod bar {
             BAR.with(|b| *b.borrow_mut() = Some(bar));
             return;
         }
-        bar.look = look(app, bar.video);
+        bar.look = look(app, bar.video, app.window().scale_factor());
         if full {
             grow(app, &mut bar);
             BAR.with(|b| *b.borrow_mut() = Some(bar));
         } else {
             let mid = (bar.rect.x + bar.rect.w / 2.0, bar.rect.y + bar.rect.h / 2.0);
-            let to = centered(app, mid, app.get_bar_h());
+            let to = centered(app, mid, app.get_bar_h(), app.window().scale_factor());
             bar.begin(Step::Card, to);
             BAR.with(|b| *b.borrow_mut() = Some(bar));
             animate(app);
@@ -350,13 +377,19 @@ mod bar {
     }
 }
 
+/// Lo primero al arrancar, si la app abre como barra.
+pub fn warm_up() {
+    #[cfg(windows)]
+    bar::capture();
+}
+
 /// La ventana nace fuera de la pantalla y entra ya con su tamano y dibujada.
 pub fn prepare(app: &App) {
     #[cfg(windows)]
     {
         app.window().set_position(slint::PhysicalPosition::new(-20_000, -20_000));
         if app.global::<S>().get_launch() != 2 {
-            bar::capture();
+            bar::enter(app);
         }
     }
     #[cfg(not(windows))]

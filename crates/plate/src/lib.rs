@@ -567,6 +567,9 @@ impl Canvas {
     }
 }
 
+// Se pinta desde un solo hilo a la vez: pasa de uno a otro, no se comparte.
+unsafe impl Send for Canvas {}
+
 impl Drop for Canvas {
     fn drop(&mut self) {
         unsafe {
@@ -604,13 +607,17 @@ impl Window {
 
     /// Pinta un cuadro y coloca la ventana, todo de una vez.
     pub fn show(&self, f: &Canvas) {
+        self.show_at(f, 255);
+    }
+
+    fn show_at(&self, f: &Canvas, opacity: u8) {
         unsafe {
             GdiFlush();
             let (at, size, zero) = (POINT { x: f.x, y: f.y }, SIZE { cx: f.w as i32, cy: f.h as i32 }, POINT { x: 0, y: 0 });
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: opacity,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             UpdateLayeredWindow(self.0, std::ptr::null_mut(), &at, &size, f.dc, &zero, 0, &blend, ULW_ALPHA);
@@ -645,6 +652,8 @@ impl Window {
     }
 
     /// Se coloca justo detras de `after` (o delante de todo con null).
+    // Es un identificador de ventana: Windows lo comprueba, aqui no se lee.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn stack(&self, after: *mut c_void) {
         unsafe { SetWindowPos(self.0, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
     }
@@ -665,6 +674,70 @@ enum Msg {
 /// propia ventana: montar la interfaz grande ocupa el de la app y la
 /// animacion se trababa justo al empezar.
 pub struct Growth(Sender<Msg>);
+
+/// Pantalla principal: ancho, alto y escala (empieza siempre en 0, 0).
+pub fn screen() -> (f32, f32, f32) {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let (mut dx, mut dy) = (96, 96);
+        GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        (GetSystemMetrics(SM_CXSCREEN) as f32, GetSystemMetrics(SM_CYSCREEN) as f32, dx as f32 / 96.0)
+    }
+}
+
+/// Cuanto dura la entrada de la barra, en ms.
+const ENTER: f32 = 340.0;
+/// Lo que se pasa de largo en el rebote.
+const OVER: f32 = 0.018;
+
+/// La barra entra con un rebote en su propio hilo, mientras la app prepara la
+/// tarjeta grafica (medio segundo en el que no se veia nada).
+pub struct Entrance {
+    window: Window,
+    work: std::thread::JoinHandle<(Desk, Canvas)>,
+}
+
+impl Entrance {
+    /// `room`: ancho y alto mayores que tendra la placa.
+    pub fn start(desk: Desk, look: Look, to: Rect, room: (f32, f32)) -> Option<Entrance> {
+        let window = Window::new()?;
+        let mut canvas = Canvas::new(room.0 * (1.0 + OVER) + 4.0, room.1 * (1.0 + OVER) + 4.0, look.scale)?;
+        let at = move |t: f32| {
+            // sube, se pasa un poco y vuelve
+            let k = 1.0 - (1.0 - t).powi(3) * (1.0 - 0.12 * t) + OVER * (t * std::f32::consts::PI).sin() * t;
+            let k = 0.90 + 0.10 * k;
+            let (w, h) = (to.w * k, to.h * k);
+            Rect { x: to.x + (to.w - w) / 2.0, y: to.y + (to.h - h) / 2.0, w, h }
+        };
+        canvas.draw(&desk, &look, at(0.0));
+        window.show_at(&canvas, 0);
+        unsafe { SetWindowPos(window.0, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+        // Solo UpdateLayeredWindow desde el otro hilo: no espera a este, que
+        // estara ocupado.
+        let handle = window.0 as usize;
+        let work = std::thread::spawn(move || {
+            let window = std::mem::ManuallyDrop::new(Window(handle as *mut c_void));
+            let since = Instant::now();
+            loop {
+                let t = (since.elapsed().as_secs_f32() * 1000.0 / ENTER).min(1.0);
+                canvas.draw(&desk, &look, if t < 1.0 { at(t) } else { to });
+                window.show_at(&canvas, (255.0 * smooth(t * 2.6)) as u8);
+                if t >= 1.0 {
+                    return (desk, canvas);
+                }
+                unsafe { DwmFlush() };
+            }
+        });
+        Some(Entrance { window, work })
+    }
+
+    /// Espera a que termine de entrar y devuelve todo para seguir.
+    pub fn finish(self) -> Option<(Desk, Canvas, Window)> {
+        let (desk, canvas) = self.work.join().ok()?;
+        Some((desk, canvas, self.window))
+    }
+}
 
 const GROW: f32 = 420.0;
 

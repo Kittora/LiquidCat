@@ -154,14 +154,13 @@ const BIG_LOGO_PX: f32 = 116.0;
 /// Slint reduce las imagenes con un filtro bilineal sin mipmaps: pasar de
 /// 256 px a 46 dejaba el contorno en dientes de sierra. Se entrega ya reducida
 /// con Lanczos al tamano exacto en pixeles fisicos, asi se pinta 1:1.
-fn theme_icon_rgba(id: &str, px: u32) -> Option<image::RgbaImage> {
-    let img = image::load_from_memory(theme_icon_png(id)).ok()?;
+fn theme_icon_rgba(img: &image::DynamicImage, id: &str, px: u32) -> image::RgbaImage {
     let mut img = img.resize_exact(px, px, image::imageops::FilterType::Lanczos3).to_rgba8();
     let tint = ICON_TINT.load(std::sync::atomic::Ordering::Relaxed);
     if tint != NO_TINT && (id == "material" || id == "fluent") {
         tint_to_hue(&mut img, tint);
     }
-    Some(img)
+    img
 }
 
 /// Color con el que se tiñe el gato del tema actual (ver `tint_to_hue`), asi
@@ -231,14 +230,10 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
     (to(channel(h + 1.0 / 3.0)), to(channel(h)), to(channel(h - 1.0 / 3.0)))
 }
 
-fn theme_icon(id: &str, px: u32) -> slint::Image {
-    match theme_icon_rgba(id, px) {
-        Some(img) => {
-            let (w, h) = img.dimensions();
-            slint::Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), w, h))
-        }
-        None => slint::Image::default(),
-    }
+fn theme_icon(img: &image::DynamicImage, id: &str, px: u32) -> slint::Image {
+    let img = theme_icon_rgba(img, id, px);
+    let (w, h) = img.dimensions();
+    slint::Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), w, h))
 }
 
 /// Icono de la ventana y de la barra de tareas con el gato del tema (solo
@@ -246,11 +241,12 @@ fn theme_icon(id: &str, px: u32) -> slint::Image {
 /// Va directo a winit porque Slint no reaplica la propiedad `icon` de la
 /// ventana una vez creada, y solo pone el icono pequeno; la barra de tareas
 /// usa el grande (set_taskbar_icon).
-fn set_window_icons(app: &App, id: &str) {
+/// Devuelve false si la ventana aun no existe.
+fn set_window_icons(app: &App, img: &image::DynamicImage, id: &str) -> bool {
     use slint::winit_030::{winit, WinitWindowAccessor};
-    let icon = |px: u32| theme_icon_rgba(id, px).and_then(|i| winit::window::Icon::from_rgba(i.into_raw(), px, px).ok());
-    let (small, big) = (icon(SMALL_ICON_PX), icon(BIG_ICON_PX));
-    app.window().with_winit_window(move |w| {
+    let icon = |px: u32| winit::window::Icon::from_rgba(theme_icon_rgba(img, id, px).into_raw(), px, px).ok();
+    app.window().with_winit_window(|w| {
+        let (small, big) = (icon(SMALL_ICON_PX), icon(BIG_ICON_PX));
         w.set_window_icon(small);
         #[cfg(windows)]
         {
@@ -259,7 +255,8 @@ fn set_window_icons(app: &App, id: &str) {
         }
         #[cfg(not(windows))]
         let _ = big;
-    });
+    })
+    .is_some()
 }
 
 pub fn apply(app: &App, id: &str) {
@@ -400,12 +397,34 @@ fn refresh_glass(app: &App) {
 /// Vuelve a generar el logo para el tema y la escala actuales (al cambiar de
 /// tema, al mostrar la ventana y al moverla a una pantalla con otro DPI), y
 /// el icono de la ventana / barra de tareas con el mismo gato.
+///
+/// Al arrancar se llama varias veces: lo que ya esta hecho no se repite.
 pub fn refresh_logo(app: &App) {
-    let s = app.global::<crate::S>();
+    thread_local! {
+        static DONE: std::cell::RefCell<[String; 3]> = const { std::cell::RefCell::new([String::new(), String::new(), String::new()]) };
+    }
+    let (s, p) = (app.global::<crate::S>(), app.global::<Pal>());
     let id = find(&s.get_theme()).id;
-    let px = (LOGO_PX * app.window().scale_factor()).round().max(1.0) as u32;
-    s.set_logo(theme_icon(id, px));
-    s.set_logo_big(theme_icon(id, (BIG_LOGO_PX * app.window().scale_factor()).round().max(1.0) as u32));
-    refresh_glass(app);
-    set_window_icons(app, id);
+    let scale = app.window().scale_factor();
+    let icon = format!("{id} {scale} {}", ICON_TINT.load(std::sync::atomic::Ordering::Relaxed));
+    let glass = format!("{icon} {:?} {:?}", p.get_accent(), p.get_panel());
+    let done = DONE.with(|d| d.borrow().clone());
+    let (logo, window) = (done[0] != icon, done[1] != icon);
+    let mut now = [icon.clone(), done[1].clone(), glass.clone()];
+    if logo || window {
+        if let Ok(img) = image::load_from_memory(theme_icon_png(id)) {
+            if logo {
+                let at = |px: f32| theme_icon(&img, id, (px * scale).round().max(1.0) as u32);
+                s.set_logo(at(LOGO_PX));
+                s.set_logo_big(at(BIG_LOGO_PX));
+            }
+            if set_window_icons(app, &img, id) {
+                now[1] = icon;
+            }
+        }
+    }
+    if done[2] != glass {
+        refresh_glass(app);
+    }
+    DONE.with(|d| *d.borrow_mut() = now);
 }

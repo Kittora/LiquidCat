@@ -554,10 +554,10 @@ export component DownloadView inherits HorizontalLayout {
                 Fold { on: S.quality-idx != 0 || !root.is-video; VerticalLayout {
                     spacing: 2px;
                     for r in S.qrows: QualityRow {
-                        name: r.idx < 0 ? T.mode-audio : root.names[r.idx];
+                        name: r.idx < 0 ? T.mode-audio : r.name;
                         detail: r.detail;
                         size: r.size;
-                        active: r.idx < 0 ? !root.is-video : root.is-video && S.quality-idx == r.idx;
+                        active: r.idx < 0 ? !root.is-video : root.is-video && S.quality-fit == r.idx;
                         clicked => {
                             if (r.idx < 0) { S.mode-idx = 1; } else { S.mode-idx = 0; S.quality-idx = r.idx; }
                             S.quality-changed();

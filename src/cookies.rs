@@ -1,15 +1,13 @@
 //! Cookies para contenido que pide iniciar sesion: de un navegador (las lee
 //! yt-dlp) o de un archivo cookies.txt que elige el usuario.
-use crate::{core::Core, jobs, lang::tr, util};
+use crate::{core::Core, lang::tr, proc, util};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 /// Valor de la opcion "Archivo cookies.txt" (el resto son navegadores).
 pub const FILE: &str = "file";
 const BROWSERS: [&str; 7] = ["chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium"];
 const HEADER: &str = "# Netscape HTTP Cookie File";
-const TMP_PREFIX: &str = "liquidcat_cookies_";
 
 /// Argumentos de yt-dlp. Si se usa un archivo, es una copia temporal que se
 /// borra al soltar este valor: yt-dlp reescribe el archivo que recibe y el del
@@ -53,10 +51,9 @@ pub fn prepare(core: &Core, choice: &str) -> Cookies {
 
 fn copy_to_temp(text: &str) -> Option<PathBuf> {
     use std::io::Write;
-    static N: AtomicU32 = AtomicU32::new(0);
-    let path = std::env::temp_dir().join(format!("{TMP_PREFIX}{}_{}.txt", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let path = util::temp_path("cookies_").with_extension("txt");
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -64,17 +61,6 @@ fn copy_to_temp(text: &str) -> Option<PathBuf> {
     }
     o.open(&path).ok()?.write_all(text.as_bytes()).ok()?;
     Some(path)
-}
-
-/// Copias que quedaron si la app se cerro a la fuerza en mitad de un trabajo.
-pub fn clean_leftovers() {
-    const DAY: Duration = Duration::from_secs(24 * 3600);
-    for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
-        let old = || e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d > DAY));
-        if e.file_name().to_string_lossy().starts_with(TMP_PREFIX) && old() {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
 }
 
 // ====================================================================
@@ -130,7 +116,7 @@ pub fn check_browser(core: &Core, browser: &str) -> Result<usize, BrowserError> 
     c.args(["--ignore-config", "--simulate", "--proxy", "", "--retries", "0", "--extractor-retries", "0", "--socket-timeout", "1"])
         .args(prepare(core, browser).args.iter())
         .arg("http://127.0.0.1:9/");
-    let out = jobs::run_with_timeout(c, Duration::from_secs(45)).map_err(|_| BrowserError::Missing)?;
+    let out = proc::run(c, Duration::from_secs(45), None).map_err(|_| BrowserError::Missing)?;
     read_check(&format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
 }
 

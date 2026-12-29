@@ -57,7 +57,6 @@ export component Launcher inherits Rectangle {
     out property <length> w: 640px;
     out property <length> bar-h: 68px;
     out property <length> card-h: S.launch-job ? 244px : 352px;
-    property <[string]> names: ["", "4K", "1440p", "1080p", "720p", "480p", "H.264"];
     public function focus-input() { ti.focus(); }
     property <int> sel;
     function run(i: int) { if (i == 3) { S.launch = 2; } else { S.quick(i); } }
@@ -203,7 +202,7 @@ export component Launcher inherits Rectangle {
                     sel <=> root.sel;
                     icon: "download";
                     tint: Pal.c-layers;
-                    text: T.dl-title + (S.quality-idx > 0 ? " " + root.names[S.quality-idx] : "");
+                    text: T.dl-title + (S.quality-fit-name != "" ? " " + S.quality-fit-name : "");
                     note: S.quick-size;
                     keys: "Enter";
                     clicked => { S.quick(0); }

@@ -1,5 +1,6 @@
 //! Gestion de dependencias (yt-dlp y ffmpeg): deteccion, descarga oficial por HTTPS,
 //! verificacion de integridad y versiones. Port de DependencyManager.py.
+use crate::proc;
 use crate::util::{self, EXE};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -66,13 +67,32 @@ pub fn latest_tag(repo: &str) -> Option<String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(tls())
         .max_redirects(0)
+        .https_only(true)
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .into();
     let resp = agent.get(&format!("https://github.com/{repo}/releases/latest")).header("User-Agent", UA).call().ok()?;
     let location = resp.headers().get("location")?.to_str().ok()?;
     let tag = location.rsplit_once("/releases/tag/")?.1.trim_end_matches('/');
-    (!tag.is_empty()).then(|| tag.to_string())
+    // Acaba dentro de otras direcciones: solo lo que lleva una version.
+    let ok = !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    ok.then(|| tag.to_string())
+}
+
+/// SHA-256 que publica quien hace el programa. `list` es un archivo
+/// "suma  nombre" por linea, o la suma sola.
+fn find_sum(list: &str, file: &str) -> Option<String> {
+    let sum = |t: &str| (t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())).then(|| t.to_lowercase());
+    let mut lines = list.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).filter(|l| !l.is_empty());
+    lines.find_map(|l| match l[..] {
+        [s] => sum(s),
+        [s, name] if name.trim_start_matches('*') == file => sum(s),
+        _ => None,
+    })
+}
+
+fn fetch_sum(url: &str, file: &str) -> Option<String> {
+    find_sum(&String::from_utf8_lossy(&fetch_bytes(url, 256 * 1024)?), file)
 }
 
 /// Texto de las notas de una release. Esto si usa la API, pero solo se pide
@@ -93,19 +113,28 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(tls())
+        // Tambien en las redirecciones: nada baja sin cifrar.
+        .https_only(true)
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_recv_body(Some(Duration::from_secs(45 * 60)))
         .build()
         .into()
 }
 
-/// Descarga una URL pequena a memoria (miniaturas).
+/// Descarga una URL pequena a memoria (miniaturas, sumas). Las direcciones de
+/// las miniaturas las pone cada sitio: solo se acepta https (http se sube a
+/// https), asi no pueden apuntar al router ni a otros equipos de la red.
 pub fn fetch_bytes(url: &str, max: u64) -> Option<Vec<u8>> {
-    let mut resp = agent().get(url).header("User-Agent", UA).call().ok()?;
+    let url = url.strip_prefix("http://").map(|r| format!("https://{r}")).unwrap_or_else(|| url.to_string());
+    let req = agent().get(&url).header("User-Agent", UA).config().timeout_global(Some(Duration::from_secs(30))).build();
+    let mut resp = req.call().ok()?;
     let mut buf = Vec::new();
-    resp.body_mut().as_reader().take(max).read_to_end(&mut buf).ok()?;
-    Some(buf)
+    resp.body_mut().as_reader().take(max + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() as u64 <= max).then_some(buf)
 }
+
+const IN_USE: &str = "esta en uso (hay un trabajo en curso); intentalo de nuevo cuando termine.";
 
 pub struct DepManager {
     pub dir: PathBuf,
@@ -113,11 +142,13 @@ pub struct DepManager {
     // versions.json y latest.json se leen, modifican y escriben desde varios
     // hilos a la vez al arrancar: sin esto una escritura pisaba a la otra.
     files: Mutex<()>,
+    // Una instalacion a la vez: usan las mismas carpetas de paso.
+    installing: Mutex<()>,
 }
 
 impl DepManager {
     pub fn new() -> Self {
-        DepManager { dir: util::bin_dir(), ver_cache: Mutex::new(HashMap::new()), files: Mutex::new(()) }
+        DepManager { dir: util::bin_dir(), ver_cache: Mutex::new(HashMap::new()), files: Mutex::new(()), installing: Mutex::new(()) }
     }
 
     fn invalidate(&self) {
@@ -149,8 +180,9 @@ impl DepManager {
                 }
             }
         }
+        // Sin las rutas relativas ("."): valdria un ffmpeg.exe de cualquier carpeta.
         if let Some(path) = std::env::var_os("PATH") {
-            folders.extend(std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty()));
+            folders.extend(std::env::split_paths(&path).filter(|p| p.is_absolute()));
         }
         let mut seen = std::collections::HashSet::new();
         first.extend(folders.into_iter().filter(|f| seen.insert(f.clone())).map(|f| f.join(&file)));
@@ -168,6 +200,9 @@ impl DepManager {
     pub fn remove_leftovers(&self) {
         if cfg!(windows) && self.managed_path("yt-dlp").is_some() {
             let _ = std::fs::remove_file(self.dir.join("yt-dlp.exe"));
+        }
+        for f in ["ffmpeg", "ffprobe"] {
+            let _ = std::fs::remove_file(self.dir.join(format!("{f}.old")));
         }
     }
 
@@ -188,7 +223,10 @@ impl DepManager {
     }
 
     // ------------------------------------------------------------ descarga
-    fn download(&self, url: &str, dest: &Path, mut progress: impl FnMut(f64)) -> Result<(), String> {
+    /// Baja `url` a `dest` y comprueba que sea justo el archivo que publico su
+    /// autor (`sum`, SHA-256). Si no coincide no se guarda.
+    fn download(&self, url: &str, sum: Option<String>, dest: &Path, mut progress: impl FnMut(f64)) -> Result<(), String> {
+        let Some(sum) = sum else { return Err("no se pudo leer la suma SHA-256 publicada".into()) };
         std::fs::create_dir_all(dest.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
         let tmp = PathBuf::from(format!("{}.part", dest.to_string_lossy()));
         let result = (|| -> Result<(), String> {
@@ -203,6 +241,7 @@ impl DepManager {
             let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
             let mut buf = vec![0u8; 64 * 1024];
             let mut done = 0u64;
+            let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
             let mut last = Instant::now();
             loop {
                 let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
@@ -210,6 +249,7 @@ impl DepManager {
                     break;
                 }
                 out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                hash.update(&buf[..n]);
                 done += n as u64;
                 if total > 0 && last.elapsed() > Duration::from_millis(120) {
                     progress(done as f64 / total as f64);
@@ -217,6 +257,10 @@ impl DepManager {
                 }
             }
             out.flush().map_err(|e| e.to_string())?;
+            let got: String = hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            if got != sum {
+                return Err("la descarga no coincide con la suma SHA-256 publicada".into());
+            }
             Ok(())
         })();
         match result {
@@ -248,17 +292,20 @@ impl DepManager {
     }
 
     pub fn download_ytdlp(&self, mut progress: impl FnMut(f64)) -> Result<PathBuf, String> {
+        let _one = self.installing.lock().unwrap();
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         // Windows baja un zip (se descomprime despues); el resto, el ejecutable.
-        let (file, share) = if cfg!(windows) { ("yt-dlp.zip".to_string(), 0.75) } else { (format!("yt-dlp{EXE}"), 1.0) };
+        let (file, share) = if cfg!(windows) { ("yt-dlp.zip".to_string(), 0.75) } else { ("yt-dlp.new".to_string(), 1.0) };
         let downloaded = self.dir.join(file);
         progress(0.0);
         let mut last_err = String::new();
         let n = YTDLP_SOURCES.len();
         for (i, url) in YTDLP_SOURCES.iter().enumerate() {
             for _ in 0..2 {
+                let (base, name) = url.rsplit_once('/').unwrap_or(("", url));
+                let sum = fetch_sum(&format!("{base}/SHA2-256SUMS"), name);
                 let r = self
-                    .download(url, &downloaded, |f| progress(f * share))
+                    .download(url, sum, &downloaded, |f| progress(f * share))
                     .and_then(|()| self.install_ytdlp(&downloaded, &mut progress));
                 match r {
                     Ok(exe) => {
@@ -266,8 +313,11 @@ impl DepManager {
                         return Ok(exe);
                     }
                     Err(e) => {
-                        last_err = e;
                         let _ = std::fs::remove_file(&downloaded);
+                        if e == IN_USE {
+                            return Err(e); // volver a bajarlo no lo arregla
+                        }
+                        last_err = e;
                     }
                 }
             }
@@ -317,7 +367,7 @@ impl DepManager {
         let _ = std::fs::remove_dir_all(&old);
         if dest.exists() && std::fs::rename(&dest, &old).is_err() {
             let _ = std::fs::remove_dir_all(&staging);
-            return Err("yt-dlp esta en uso (hay una descarga en curso); intentalo de nuevo cuando termine.".into());
+            return Err(IN_USE.into());
         }
         if let Err(e) = std::fs::rename(&staging, &dest) {
             let _ = std::fs::rename(&old, &dest);
@@ -336,73 +386,100 @@ impl DepManager {
             return Err("El archivo descargado no es un ejecutable valido (incompleto o corrupto).".into());
         }
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755));
-        Ok(exe.to_path_buf())
+        std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        let dest = self.dir.join("yt-dlp");
+        std::fs::rename(exe, &dest).map_err(|e| e.to_string())?;
+        Ok(dest)
     }
 
-    /// URL del zip "essentials" de la ultima release de GyanD en GitHub (el
-    /// nombre del archivo sale de la version: ffmpeg-<tag>-essentials_build.zip).
-    fn ffmpeg_github_url(&self) -> Option<String> {
+    /// Zip "essentials" de la ultima release de GyanD en GitHub (el nombre del
+    /// archivo sale de la version) y su SHA-256. La suma se pide a gyan.dev,
+    /// que es otro servidor; si no responde, vale la que calcula GitHub.
+    fn ffmpeg_github(&self) -> Option<(String, Option<String>)> {
         let tag = self.latest(FFMPEG_REPO, Duration::ZERO)?;
-        Some(format!("https://github.com/{FFMPEG_REPO}/releases/download/{tag}/ffmpeg-{tag}-essentials_build.zip"))
+        let file = format!("ffmpeg-{tag}-essentials_build.zip");
+        let sum = fetch_sum(&format!("https://www.gyan.dev/ffmpeg/builds/packages/{file}.sha256"), &file).or_else(|| {
+            let url = format!("https://api.github.com/repos/{FFMPEG_REPO}/releases/tags/{tag}");
+            let v: serde_json::Value = serde_json::from_slice(&fetch_bytes(&url, 1024 * 1024)?).ok()?;
+            let asset = v.get("assets")?.as_array()?.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(&file))?;
+            find_sum(asset.get("digest")?.as_str()?.strip_prefix("sha256:")?, &file)
+        });
+        Some((format!("https://github.com/{FFMPEG_REPO}/releases/download/{tag}/{file}"), sum))
     }
 
     pub fn download_ffmpeg(&self, mut progress: impl FnMut(f64)) -> Result<(), String> {
         if !cfg!(windows) {
             return Err(FFMPEG_MANUAL.into());
         }
+        let _one = self.installing.lock().unwrap();
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let zip_path = self.dir.join("ffmpeg.zip");
         progress(0.02);
-        let mut sources: Vec<String> = self.ffmpeg_github_url().into_iter().collect();
-        sources.push(FFMPEG_URL.to_string());
-        let mut last_err = None;
-        'sources: for url in &sources {
+        let gyan = || (FFMPEG_URL.to_string(), fetch_sum(&format!("{FFMPEG_URL}.sha256"), ""));
+        let mut last_err = String::new();
+        let mut ok = false;
+        'sources: for source in [&|| self.ffmpeg_github() as Option<_>, &|| Some(gyan())] as [&dyn Fn() -> Option<(String, Option<String>)>; 2] {
             for _ in 0..2 {
-                match self.download(url, &zip_path, |f| progress(0.02 + f * 0.7)) {
+                let Some((url, sum)) = source() else { break };
+                match self.download(&url, sum, &zip_path, |f| progress(0.02 + f * 0.7)) {
                     Ok(()) => {
-                        last_err = None;
+                        ok = true;
                         break 'sources;
                     }
-                    Err(e) => {
-                        last_err = Some(e);
-                        let _ = std::fs::remove_file(&zip_path);
-                    }
+                    Err(e) => last_err = e,
                 }
             }
         }
-        if let Some(e) = last_err {
-            return Err(format!("No se pudo descargar FFmpeg: {e}"));
+        if !ok {
+            return Err(format!("No se pudo descargar FFmpeg: {last_err}"));
         }
-        let mut extract = || -> Result<(), String> {
-            let f = std::fs::File::open(&zip_path).map_err(|e| e.to_string())?;
-            let mut z = zip::ZipArchive::new(f).map_err(|_| "La descarga de FFmpeg llego corrupta o incompleta.".to_string())?;
-            for i in 0..z.len() {
-                let mut entry = z.by_index(i).map_err(|e| e.to_string())?;
-                let name = entry.name().replace('\\', "/");
-                let tail = name.rsplit('/').next().unwrap_or("").to_string();
-                if (tail == "ffmpeg.exe" || tail == "ffprobe.exe") && name.ends_with(&format!("/bin/{tail}")) {
-                    let target = self.dir.join(&tail);
-                    let mut out = std::fs::File::create(&target).map_err(|e| e.to_string())?;
-                    // copiar hasta el final verifica el CRC del ZIP
-                    std::io::copy(&mut entry, &mut out)
-                        .map_err(|_| "La descarga de FFmpeg llego corrupta o incompleta. No se ejecutara ningun archivo no verificado.".to_string())?;
-                    drop(out);
-                    if !Self::is_valid_exe(&target) {
-                        let _ = std::fs::remove_file(&target);
-                        return Err("El binario de FFmpeg extraido no es un ejecutable valido.".into());
-                    }
-                    progress(if tail == "ffprobe.exe" { 0.92 } else { 0.82 });
-                }
-            }
-            Ok(())
-        };
-        let r = extract();
+        let r = self.install_ffmpeg(&zip_path, &mut progress);
         let _ = std::fs::remove_file(&zip_path);
         r?;
         progress(0.95);
         self.invalidate();
         Ok(())
+    }
+
+    /// Saca ffmpeg y ffprobe con otro nombre y solo cuando los dos estan bien
+    /// los pone en su sitio: un fallo a medias no deja un programa roto.
+    fn install_ffmpeg(&self, zip_path: &Path, progress: &mut impl FnMut(f64)) -> Result<(), String> {
+        const NAMES: [&str; 2] = ["ffmpeg", "ffprobe"];
+        let corrupt = |_| "La descarga de FFmpeg llego corrupta o incompleta.".to_string();
+        let at = |name: &str, ext: &str| self.dir.join(format!("{name}.{ext}"));
+        let mut extract = || -> Result<(), String> {
+            let f = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
+            let mut z = zip::ZipArchive::new(f).map_err(|e| corrupt(e.to_string()))?;
+            for i in 0..z.len() {
+                let mut entry = z.by_index(i).map_err(|e| corrupt(e.to_string()))?;
+                let Ok(path) = entry.name().map(|n| n.replace('\\', "/")) else { continue };
+                let Some(name) = NAMES.iter().find(|n| path.ends_with(&format!("/bin/{n}.exe"))) else { continue };
+                let mut out = std::fs::File::create(at(name, "new")).map_err(|e| e.to_string())?;
+                // copiar hasta el final verifica el CRC del ZIP
+                std::io::copy(&mut entry, &mut out).map_err(|e| corrupt(e.to_string()))?;
+                progress(if *name == "ffprobe" { 0.92 } else { 0.82 });
+            }
+            if NAMES.iter().all(|n| Self::is_valid_exe(&at(n, "new"))) { Ok(()) } else { Err(corrupt(String::new())) }
+        };
+        let mut r = extract();
+        if r.is_ok() {
+            for n in NAMES {
+                let (dest, old) = (at(n, "exe"), at(n, "old"));
+                let _ = std::fs::remove_file(&old);
+                // Windows deja cambiar el nombre a un programa abierto, no pisarlo.
+                let _ = std::fs::rename(&dest, &old);
+                if std::fs::rename(at(n, "new"), &dest).is_err() {
+                    let _ = std::fs::rename(&old, &dest);
+                    r = Err(IN_USE.into());
+                    break;
+                }
+                let _ = std::fs::remove_file(&old);
+            }
+        }
+        for n in NAMES {
+            let _ = std::fs::remove_file(at(n, "new"));
+        }
+        r
     }
 
     // ------------------------------------------------------------ versiones
@@ -420,9 +497,9 @@ impl DepManager {
             self.ver_cache.lock().unwrap().insert(key, (Instant::now(), v.clone()));
             return v;
         }
-        let line = util::cmd(path)
-            .arg("--version")
-            .output()
+        let mut c = util::cmd(path);
+        c.arg("--version");
+        let line = proc::run(c, Duration::from_secs(60), None)
             .ok()
             .map(|o| {
                 let out = if o.stdout.is_empty() { o.stderr } else { o.stdout };
@@ -519,6 +596,9 @@ impl DepManager {
     fn update_latest(&self, repo: &str, change: impl FnOnce(&mut serde_json::Value)) {
         let _guard = self.files.lock().unwrap();
         let mut all = self.read_latest();
+        if !all[repo].is_object() {
+            all[repo] = serde_json::json!({});
+        }
         change(&mut all[repo]);
         let _ = std::fs::create_dir_all(&self.dir);
         let _ = std::fs::write(self.latest_file(), serde_json::to_vec_pretty(&all).unwrap_or_default());
@@ -627,4 +707,43 @@ fn parse_version(line: &str) -> String {
         }
     }
     line.split_whitespace().next().unwrap_or("").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn published_sums() {
+        let (a, b) = ("a".repeat(64), "B".repeat(64));
+        let list = format!("{a}  yt-dlp\n{b} *yt-dlp_win.zip\n");
+        assert_eq!(find_sum(&list, "yt-dlp"), Some(a.clone()));
+        assert_eq!(find_sum(&list, "yt-dlp_win.zip"), Some("b".repeat(64)));
+        assert_eq!(find_sum(&list, "otro"), None);
+        assert_eq!(find_sum(&a, "da igual"), Some(a));
+        assert_eq!(find_sum("<html>404</html>", "yt-dlp"), None);
+    }
+
+    /// Baja e instala de verdad en una carpeta aparte (~150 MB):
+    /// cargo test real_install -- --ignored
+    #[test]
+    #[ignore]
+    fn real_install() {
+        let mut d = DepManager::new();
+        d.dir = util::temp_path("deps_");
+        let bad = d.download(&format!("{}/SHA2-256SUMS", YTDLP_SOURCES[0].rsplit_once('/').unwrap().0), Some("0".repeat(64)), &d.dir.join("x"), |_| {});
+        assert!(bad.unwrap_err().contains("SHA-256") && !d.dir.join("x").exists() && !d.dir.join("x.part").exists());
+        let y = d.download_ytdlp(|_| {}).unwrap();
+        println!("{} {}", y.display(), d.binary_version(&y));
+        if cfg!(windows) {
+            for _ in 0..2 {
+                // la segunda vez, encima de la primera
+                d.download_ffmpeg(|_| {}).unwrap();
+            }
+            println!("{}", d.binary_version(&d.managed_path("ffmpeg").unwrap()));
+            let left: Vec<_> = std::fs::read_dir(&d.dir).unwrap().flatten().map(|e| e.file_name()).collect();
+            println!("{left:?}");
+        }
+        std::fs::remove_dir_all(&d.dir).unwrap();
+    }
 }

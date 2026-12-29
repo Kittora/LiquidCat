@@ -166,6 +166,11 @@ export component App inherits Window {
     // contenido y va metida `inset` px en la placa de vidrio.
     in property <bool> grown: false;
     in property <image> glass-bg;
+    // La barra ya esta en su sitio: su contenido entra sobre el cristal.
+    in property <bool> bar-in: false;
+    // Cambia al llegar a su sitio. Sin grafica solo se repinta lo que cambio,
+    // y lo pintado fuera de la pantalla se pierde: la ventana salia negra.
+    in property <bool> placed: false;
     out property <float> bar-w: bar.w / 1px;
     out property <float> bar-h: (S.launch == 1 ? bar.card-h : bar.bar-h) / 1px;
     // La tarjeta mas alta: cuanta placa reservar.
@@ -382,6 +387,10 @@ export component App inherits Window {
         width: root.width + 2 * root.inset;
         height: root.height + 2 * root.inset;
         visible: !root.grown;
+        opacity: root.bar-in ? 1 : 0.004;
+        transform-scale: root.bar-in ? 1 : 0.965;
+        animate opacity { duration: 180ms; easing: ease-out; }
+        animate transform-scale { duration: 320ms; easing: ease-out-back; }
     }
 
     // ---- desplegable compartido: se pinta dentro de la ventana (sin
@@ -480,4 +489,6 @@ export component App inherits Window {
         TouchArea { x: parent.width - 12px; y: parent.height - 12px; width: 12px; height: 12px; mouse-cursor: nwse-resize; pointer-event(e) => { if (e.kind == PointerEventKind.down) { S.win-resize(4); } } }
         TouchArea { x: 0px; y: parent.height - 12px; width: 12px; height: 12px; mouse-cursor: nesw-resize; pointer-event(e) => { if (e.kind == PointerEventKind.down) { S.win-resize(5); } } }
     }
+
+    Rectangle { width: 100%; height: 100%; background: root.placed ? #00000001 : transparent; }
 }

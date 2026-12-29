@@ -26,10 +26,13 @@ raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3", features = ["platform-verifier"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 arboard = { version = "3", default-features = false }
-open = "5"
+# En Windows, con la API del sistema: por defecto lanza un PowerShell.
+open = { version = "5", features = ["shellexecute-on-windows"] }
+# SHA-256 de lo que se descarga (ya venia con ureq).
+ring = "0.17"
 # Idioma del sistema (para elegir el idioma de la app la primera vez).
 sys-locale = "0.3"
 fs2 = "0.4"
@@ -38,7 +41,7 @@ material-colors = "0.4"
 [target.'cfg(windows)'.dependencies]
 plate = { path = "crates/plate" }
 rfd = { version = "0.15", default-features = false }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Time", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Media_Audio", "Win32_Devices_DeviceAndDriverInstallation"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Time", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_System_LibraryLoader", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Media_Audio", "Win32_Devices_DeviceAndDriverInstallation"] }
 # DXGI (detectar la GPU), notificaciones (WinRT) y el acceso directo del menu
 # Inicio (COM), sin lanzar PowerShell.
 windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Data_Xml_Dom", "UI_Notifications", "Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "UI_ViewManagement"] }

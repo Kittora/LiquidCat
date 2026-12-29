@@ -1,7 +1,7 @@
 //! Conecta la interfaz Slint con el backend: callbacks, preferencias, ventana, historial.
 use crate::output::{VideoOut, CODECS, CONTAINERS};
 use crate::config::{s_bool, s_str};
-use crate::core::{push_log, show_toast, Core};
+use crate::core::{push_log, show_toast, Core, Pixels};
 use crate::jobs::{self, LocalPayload, Payload};
 use crate::lang::{ui, uif};
 use crate::{cookies, i18n_data, themes, util, App, DepInfo, HItem, QRow, S};
@@ -17,6 +17,7 @@ use std::time::Duration;
 const MODES: [&str; 2] = ["video", "audio"];
 // "h264": mejor video H.264 + audio AAC (mp4 compatible con todo).
 const QUALITIES: [&str; 7] = ["", "2160", "1440", "1080", "720", "480", "h264"];
+const QUALITY_NAMES: [&str; 7] = ["", "4K", "1440p", "1080p", "720p", "480p", "H.264"];
 // Opciones de "Aceleracion por hardware", en el orden del selector.
 #[cfg(not(target_os = "macos"))]
 const VENDORS: &[&str] = &["nvidia", "amd", "intel", "cpu"];
@@ -396,28 +397,33 @@ pub fn refresh_history(app: &App) {
     HIST.with(|h| *h.borrow_mut() = Some(model));
 
     // miniaturas que faltan: se bajan en segundo plano, una a una
-    let missing: Vec<(usize, String)> = {
+    let missing: Vec<String> = {
         let cache = core.thumb_cache.lock().unwrap();
-        entries.iter().enumerate().filter(|(_, e)| !e.thumb.is_empty() && !cache.contains_key(&e.thumb)).take(40).map(|(i, e)| (i, e.thumb.clone())).collect()
+        let mut seen = std::collections::HashSet::new();
+        entries.iter().map(|e| &e.thumb).filter(|t| !t.is_empty() && !cache.contains_key(*t) && seen.insert(*t)).take(40).cloned().collect()
     };
     if missing.is_empty() { return; }
     let c2 = core.clone();
     std::thread::spawn(move || {
-        for (i, url) in missing {
-            if let Some((px, w, h)) = load_thumb(&url, 96, 54) {
-                c2.thumb_cache.lock().unwrap().insert(url, (px.clone(), w, h));
-                c2.ui(move |_a| {
-                    HIST.with(|hm| {
-                        if let Some(m) = hm.borrow().as_ref() {
-                            if let Some(mut row) = m.row_data(i) {
-                                row.thumb = buf_to_image(&px, w, h);
-                                row.has_thumb = true;
-                                m.set_row_data(i, row);
-                            }
+        for url in missing {
+            let Some((px, w, h)) = load_thumb(&url, 96, 54) else { continue };
+            c2.thumb_cache.lock().unwrap().insert(url.clone(), (px.clone(), w, h));
+            let c3 = c2.clone();
+            c2.ui(move |_a| {
+                // El historial pudo cambiar mientras tanto: se busca otra vez.
+                let rows: Vec<usize> = c3.cfg.lock().unwrap().history.iter().enumerate().filter(|(_, e)| e.thumb == url).map(|(i, _)| i).collect();
+                HIST.with(|hm| {
+                    let hm = hm.borrow();
+                    let Some(m) = hm.as_ref() else { return };
+                    for i in rows {
+                        if let Some(mut row) = m.row_data(i) {
+                            row.thumb = buf_to_image(&px, w, h);
+                            row.has_thumb = true;
+                            m.set_row_data(i, row);
                         }
-                    });
+                    }
                 });
-            }
+            });
         }
     });
 }
@@ -428,11 +434,9 @@ pub fn buf_to_image(px: &[u8], w: u32, h: u32) -> Image {
     Image::from_rgba8(buf)
 }
 
-type Pixels = (Vec<u8>, u32, u32);
-
 /// Descarga una imagen.
 fn load_image(url: &str) -> Option<image::DynamicImage> {
-    image::load_from_memory(&crate::deps::fetch_bytes(url, 6_000_000)?).ok()
+    util::decode_image(&crate::deps::fetch_bytes(url, 6_000_000)?)
 }
 
 /// Fondo de la ventana: la miniatura muy reducida y difuminada. Se calcula una
@@ -440,14 +444,14 @@ fn load_image(url: &str) -> Option<image::DynamicImage> {
 fn backdrop(img: &image::DynamicImage) -> Pixels {
     let small = img.resize_to_fill(96, 64, image::imageops::FilterType::Triangle).to_rgba8();
     let soft = image::imageops::blur(&small, 7.0);
-    (soft.into_raw(), 96, 64)
+    (soft.into_raw().into(), 96, 64)
 }
 
 /// Descarga y reduce una imagen: (RGBA, ancho, alto).
 fn load_thumb(url: &str, w: u32, h: u32) -> Option<Pixels> {
     let img = load_image(url)?;
     let img = img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8();
-    Some((img.into_raw(), w, h))
+    Some((img.into_raw().into(), w, h))
 }
 
 // ====================================================================
@@ -461,8 +465,14 @@ pub fn is_bot_check(err: &str) -> bool {
 }
 
 fn is_http(u: &str) -> bool {
-    let u = u.trim();
-    (u.starts_with("http://") || u.starts_with("https://")) && u.len() > 12 && u.contains('.') && !u.contains(' ')
+    util::is_web_url(u.trim())
+}
+
+/// Abre una carpeta. Solo si lo es: un programa con ese nombre se ejecutaria.
+fn open_dir(p: Option<&std::path::Path>) {
+    if let Some(p) = p.filter(|p| p.is_dir()) {
+        let _ = open::that(p);
+    }
 }
 
 fn set_url(core: &Arc<Core>, app: &App, url: &str, auto_fetch: bool) {
@@ -486,6 +496,7 @@ fn on_url_edited(core: &Arc<Core>, app: &App, url: &str, auto_fetch: bool) {
         f.audio_ids.clear();
         f.video_info.clear();
         f.audio_info.clear();
+        f.info = None;
     }
     *core.meta.lock().unwrap() = Default::default();
     if auto_fetch && is_http(url) && s.get_st() == 1 && !s.get_fetching() {
@@ -524,19 +535,19 @@ fn fetch(core: &Arc<Core>, app: &App) {
     let cookies = pick(&COOKIES, s.get_cookies_idx()).to_string();
     let core = core.clone();
     std::thread::spawn(move || {
-        let r = jobs::fetch_formats(&core, &url, &cookies);
+        let r = jobs::fetch_formats(&core, &url, &cookies, None);
         let lang = core.lang();
         match r {
             Ok(res) => {
-                {
-                    let mut f = core.formats.lock().unwrap();
-                    f.video_ids = res.video.iter().map(|(i, _)| i.clone()).collect();
-                    f.audio_ids = res.audio.iter().map(|(i, _)| i.clone()).collect();
-                    f.video_info = res.video_info.clone();
-                    f.audio_info = res.audio_info.clone();
-                    f.loaded = true;
-                }
-                *core.meta.lock().unwrap() = crate::core::Meta {
+                let formats = crate::core::Formats {
+                    video_ids: res.video.iter().map(|(i, _)| i.clone()).collect(),
+                    audio_ids: res.audio.iter().map(|(i, _)| i.clone()).collect(),
+                    video_info: res.video_info.clone(),
+                    audio_info: res.audio_info.clone(),
+                    loaded: true,
+                    info: res.info.clone(),
+                };
+                let meta = crate::core::Meta {
                     title: res.title.clone(),
                     artist: res.uploader.clone(),
                     thumb: res.thumbnail.clone(),
@@ -553,7 +564,7 @@ fn fetch(core: &Arc<Core>, app: &App) {
                 let n = res.video.len() + res.audio.len();
                 let found = uif(&lang, "log_found", &[("t", &res.title), ("n", &n.to_string())]);
                 let img = (!res.thumbnail.is_empty()).then(|| load_image(&res.thumbnail)).flatten();
-                let fit = |w: u32, h: u32| img.as_ref().map(|i| (i.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8().into_raw(), w, h));
+                let fit = |w: u32, h: u32| img.as_ref().map(|i| (i.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8().into_raw().into(), w, h));
                 let thumb = fit(440, 248);
                 let bg = img.as_ref().map(backdrop);
                 // La lista y el historial usan la misma miniatura pequena.
@@ -565,8 +576,13 @@ fn fetch(core: &Arc<Core>, app: &App) {
                 let by = by.iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(", ");
                 let duration = res.duration;
                 core.ui(move |a| {
+                    if stale(a, &url) { return; }
                     let s = a.global::<S>();
                     s.set_fetching(false);
+                    if let Some(c) = CORE.with(|c| c.borrow().clone()) {
+                        *c.formats.lock().unwrap() = formats;
+                        *c.meta.lock().unwrap() = meta;
+                    }
                     s.set_video_opts(ModelRc::new(VecModel::from(vopts.iter().map(|x| ss(x)).collect::<Vec<_>>())));
                     s.set_audio_opts(ModelRc::new(VecModel::from(aopts.iter().map(|x| ss(x)).collect::<Vec<_>>())));
                     if let Some(c) = CORE.with(|c| c.borrow().clone()) {
@@ -598,20 +614,20 @@ fn fetch(core: &Arc<Core>, app: &App) {
                     s.set_pv_by(ss(&by));
                     s.set_pv_duration(duration as f32);
                     s.invoke_trim_edited();
-                    let cur = s.get_quality_idx();
-                    s.set_quick_size(rows.iter().find(|r| r.idx == cur).map(|r| r.size.clone()).unwrap_or_default());
                     s.set_qrows(ModelRc::new(VecModel::from(rows)));
+                    show_fit(&s);
                     s.set_has_preview(true);
                     push_log(a, &found);
                     if no_v { push_log(a, &ui(&lang, "log_no_video")); }
                     if no_a { push_log(a, &ui(&lang, "log_no_audio")); }
                     show_toast(a, &ui(&lang, "toast_formats_ok"), 1);
+                    // Aviso sonoro cuando los formatos ya estan disponibles.
+                    crate::sound::play(crate::sound::Sound::Ready);
                 });
-                // Aviso sonoro cuando los formatos ya estan disponibles.
-                crate::sound::play(crate::sound::Sound::Ready);
             }
             Err(e) => {
                 core.ui(move |a| {
+                    if stale(a, &url) { return; }
                     let s = a.global::<S>();
                     s.set_fetching(false);
                     s.set_title_line(ss(""));
@@ -630,6 +646,25 @@ fn fetch(core: &Arc<Core>, app: &App) {
             }
         }
     });
+}
+
+/// La respuesta es de un enlace que ya no esta puesto: no sirve (antes, el
+/// video nuevo se quedaba con el titulo y los formatos del anterior). Si hay
+/// otro enlace, se consulta ese.
+fn stale(app: &App, url: &str) -> bool {
+    let s = app.global::<S>();
+    let now = s.get_url();
+    if now.trim() == url {
+        return false;
+    }
+    s.set_fetching(false);
+    s.set_title_line(ss(""));
+    if is_http(&now) {
+        if let Some(c) = CORE.with(|c| c.borrow().clone()) {
+            fetch(&c, app);
+        }
+    }
+    true
 }
 
 // ====================================================================
@@ -688,6 +723,21 @@ fn build_payload(core: &Core, app: &App) -> Payload {
         thumb_url: meta.thumb,
         q_title: meta.title,
         playlist: false,
+        info: f.info.clone(),
+    }
+}
+
+/// La fila que corresponde a la calidad pedida: esa, o la siguiente mas baja
+/// que tenga el video; si no hay ninguna tan baja, la mejor (es lo que hace
+/// pick_for_quality). Las filas van de mayor a menor.
+fn fit_row(rows: &[QRow], wanted: i32) -> (i32, String) {
+    if wanted == 0 || wanted == 6 {
+        return (wanted, QUALITY_NAMES[wanted as usize].into());
+    }
+    let videos = || rows.iter().filter(|r| r.idx >= 0);
+    match videos().find(|r| r.idx >= wanted).or_else(|| videos().next()) {
+        Some(r) => (r.idx, r.name.to_string()),
+        None => (wanted, String::new()),
     }
 }
 
@@ -701,7 +751,8 @@ fn quality_rows(video: &[jobs::FmtInfo], audio: &[jobs::FmtInfo]) -> Vec<QRow> {
         let Ok(h) = q.parse::<i64>() else { continue };
         // Sin datos de altura se ofrecen todas; con ellos, solo las que hay.
         // La primera que ya cubre el maximo se queda (un 1080p en vertical, etc.).
-        if top > 0 && !video.iter().any(|f| f.height <= h && f.height * 4 > h * 3) {
+        // La ultima recoge tambien lo mas pequeno, con su nombre de verdad.
+        if top > 0 && !video.iter().any(|f| f.height > 0 && f.height <= h && (h == 480 || f.height * 4 > h * 3)) {
             continue;
         }
         let (v, _) = jobs::pick_for_quality(q, video, audio);
@@ -710,10 +761,12 @@ fn quality_rows(video: &[jobs::FmtInfo], audio: &[jobs::FmtInfo]) -> Vec<QRow> {
         if f.fps > 0 { d.push(format!("{} fps", f.fps)); }
         d.push(jobs::codec_name(&f.codec));
         let total = if f.size > 0.0 { f.size + sound } else { 0.0 };
-        out.push(QRow { idx: idx as i32, detail: ss(&d.join(", ")), size: ss(&size(total)) });
+        let small = f.height > 0 && f.height * 4 <= 480 * 3;
+        let name = if small { format!("{}p", f.height) } else { QUALITY_NAMES[idx].to_string() };
+        out.push(QRow { name: ss(&name), idx: idx as i32, detail: ss(&d.join(", ")), size: ss(&size(total)) });
     }
     if let Some(a) = audio.first() {
-        out.push(QRow { idx: -1, detail: ss(&jobs::codec_name(&a.codec)), size: ss(&size(a.size)) });
+        out.push(QRow { name: ss(""), idx: -1, detail: ss(&jobs::codec_name(&a.codec)), size: ss(&size(a.size)) });
     }
     out
 }
@@ -740,6 +793,15 @@ fn sync_formats_to_quality(core: &Core, app: &App) {
     s.set_audio_idx(a as i32);
     s.set_video_best(v as i32);
     s.set_audio_best(a as i32);
+    show_fit(&s);
+}
+
+fn show_fit(s: &S) {
+    let rows: Vec<QRow> = s.get_qrows().iter().collect();
+    let (idx, name) = fit_row(&rows, s.get_quality_idx());
+    s.set_quick_size(rows.iter().find(|r| r.idx == idx).map(|r| r.size.clone()).unwrap_or_default());
+    s.set_quality_fit(idx);
+    s.set_quality_fit_name(ss(&name));
 }
 
 fn pick_folder(initial: &str) -> Option<String> {
@@ -1275,7 +1337,7 @@ pub fn setup(core: &Arc<Core>, app: &App) {
     cb!(on_out_dir_edited, |a, c| { update_space_hint(&c, &a); });
     cb!(on_open_last_folder, |_a, c| {
         let last = c.last_output.lock().unwrap().clone();
-        if let Some(parent) = std::path::Path::new(&last).parent() { let _ = open::that(parent); }
+        open_dir(std::path::Path::new(&last).parent());
     });
 
     // ---- archivos locales
@@ -1318,10 +1380,10 @@ pub fn setup(core: &Arc<Core>, app: &App) {
             s.set_progress(0.0);
         }
         // Un trabajo por archivo, todos con los mismos ajustes.
-        for f in files {
+        for f in &files {
             push_log(&a, &format!("$ ffmpeg -i \"{f}\""));
-            jobs::enqueue_local(&c, LocalPayload { input: f, ..p.clone() });
         }
+        jobs::enqueue_local(&c, files.into_iter().map(|f| LocalPayload { input: f, ..p.clone() }).collect());
     });
 
     // ---- presets
@@ -1388,8 +1450,7 @@ pub fn setup(core: &Arc<Core>, app: &App) {
                 // ni metadatos del video consultado: el trabajo los pide solo.
                 let base = build_payload(&c, &a);
                 let n = links.len();
-                for url in links {
-                    jobs::enqueue(&c, Payload {
+                jobs::enqueue_all(&c, links.into_iter().map(|url| Payload {
                         q_title: url.clone(),
                         url,
                         video_id: None,
@@ -1400,9 +1461,9 @@ pub fn setup(core: &Arc<Core>, app: &App) {
                         meta_date: String::new(),
                         meta_url: String::new(),
                         thumb_url: String::new(),
+                        info: None,
                         ..base.clone()
-                    });
-                }
+                    }).collect());
                 show_toast(&a, &uif(&lang, "toast_batch_added", &[("n", &n.to_string())]), 1);
             }
             "clear-history" => {
@@ -1438,7 +1499,7 @@ pub fn setup(core: &Arc<Core>, app: &App) {
     cb!(on_queue_open, |_a, c, id: i32| {
         let out = c.queue.lock().unwrap().jobs.iter().find(|j| j.id == id).map(|j| j.output.clone());
         if let Some(o) = out {
-            if let Some(parent) = std::path::Path::new(&o).parent() { let _ = open::that(parent); }
+            open_dir(std::path::Path::new(&o).parent());
         }
     });
     cb!(on_queue_remove, |_a, c, id: i32| {
@@ -1454,12 +1515,14 @@ pub fn setup(core: &Arc<Core>, app: &App) {
     cb!(on_history_opened, |a, _c| { refresh_history(&a); });
     cb!(on_history_open, |_a, c, i: i32| {
         let p = c.cfg.lock().unwrap().history.get(i as usize).map(|e| e.path.clone());
-        if let Some(p) = p { let _ = open::that(p); }
+        let Some(p) = p.map(std::path::PathBuf::from) else { return };
+        // Un archivo borrado o que no es un video ni un audio: su carpeta.
+        if p.is_file() && util::is_media_file(&p) { let _ = open::that(p); } else { open_dir(p.parent()); }
     });
     cb!(on_history_folder, |_a, c, i: i32| {
         let p = c.cfg.lock().unwrap().history.get(i as usize).map(|e| e.path.clone());
         if let Some(p) = p {
-            if let Some(parent) = std::path::Path::new(&p).parent() { let _ = open::that(parent); }
+            open_dir(std::path::Path::new(&p).parent());
         }
     });
     cb!(on_history_clear, |a, c| {
@@ -1468,7 +1531,7 @@ pub fn setup(core: &Arc<Core>, app: &App) {
     });
 
     // ---- varios
-    cb!(on_open_link, |_a, _c, u: SharedString| { let _ = open::that(u.as_str()); });
+    cb!(on_open_link, |_a, _c, u: SharedString| { if u.starts_with("https://") && is_http(&u) { let _ = open::that(u.as_str()); } });
     cb!(on_soon, |a, c, _k: SharedString| {
         show_toast(&a, &ui(&c.lang(), "soon"), 0);
     });
@@ -1515,4 +1578,29 @@ pub fn setup(core: &Arc<Core>, app: &App) {
         }
         slint::winit_030::EventResult::Propagate
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(heights: &[i64]) -> Vec<QRow> {
+        let v: Vec<_> = heights.iter().map(|h| jobs::FmtInfo { height: *h, ..Default::default() }).collect();
+        quality_rows(&v, &[])
+    }
+
+    #[test]
+    fn the_marked_quality_is_the_one_downloaded() {
+        let fit = |h: &[i64], q| fit_row(&rows(h), q).1;
+        assert_eq!(fit(&[1080, 720, 480, 360], 1), "1080p");
+        assert_eq!(fit(&[1080, 720, 480, 360], 4), "720p");
+        assert_eq!(fit(&[2160, 1080], 2), "1080p");
+        assert_eq!(fit(&[720], 5), "720p");
+        assert_eq!(fit(&[720, 360], 5), "360p");
+        assert_eq!(fit(&[2160, 1080], 5), "4K");
+        // videos muy pequenos: su fila existe y dice lo que es
+        assert_eq!(fit(&[240, 144], 1), "240p");
+        assert_eq!(rows(&[360]).len(), 1);
+        assert_eq!(fit(&[240], 6), "H.264");
+    }
 }

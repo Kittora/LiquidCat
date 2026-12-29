@@ -4,13 +4,14 @@ use crate::cookies;
 use crate::core::{Core, Job};
 use crate::lang::{tr, trf};
 use crate::media;
+use crate::proc;
 use crate::output::{self, VideoOut};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,17 @@ pub struct Payload {
     /// disparar el limite de peticiones del sitio.
     #[serde(default)]
     pub playlist: bool,
+    /// Lo que ya contesto yt-dlp sobre este enlace.
+    #[serde(skip)]
+    pub info: Option<Arc<Info>>,
+}
+
+/// Respuesta completa de yt-dlp a una consulta. Con ella la descarga empieza al
+/// momento, sin volver a leer la pagina (varios segundos cada vez).
+#[derive(Debug)]
+pub struct Info {
+    json: Vec<u8>,
+    at: Instant,
 }
 
 #[derive(Clone, Default)]
@@ -102,19 +114,22 @@ pub struct FormatsResult {
     pub uploader: String,
     pub upload_date: String,
     pub webpage_url: String,
+    pub info: Option<Arc<Info>>,
 }
 
 // ====================================================================
 //  Consulta de formatos
 // ====================================================================
-pub fn fetch_formats(core: &Core, url: &str, cookies: &str) -> Result<FormatsResult, String> {
+/// El enlace va siempre detras de "--": si no, un texto que empiece por "-" se
+/// leeria como una opcion de yt-dlp, y las hay que ejecutan programas (--exec).
+pub fn fetch_formats(core: &Core, url: &str, cookies: &str, cancel: Option<&AtomicBool>) -> Result<FormatsResult, String> {
     let lang = core.lang();
     let ytdlp = core.bins().yt_dlp.ok_or_else(|| tr(&lang, "no_ytdlp"))?;
     let cookies = cookies::prepare(core, cookies);
     let mut c = util::cmd(&ytdlp);
-    c.args(["-J", "--no-warnings", "--no-playlist"]).args(&cookies.args).arg(url);
-    let out = run_with_timeout(c, Duration::from_secs(90)).map_err(|e| if e == "timeout" { tr(&lang, "timeout") } else { e })?;
-    if !out.status {
+    c.args(["-J", "--no-warnings", "--no-playlist"]).args(&cookies.args).args(["--", url]);
+    let out = proc::run(c, Duration::from_secs(90), cancel).map_err(|e| if e == "timeout" { tr(&lang, "timeout") } else { e })?;
+    if !out.ok {
         let err = String::from_utf8_lossy(&out.stderr).trim().chars().take(500).collect::<String>();
         return Err(if err.is_empty() { tr(&lang, "ytdlp_failed") } else { err });
     }
@@ -201,6 +216,8 @@ pub fn fetch_formats(core: &Core, url: &str, cookies: &str) -> Result<FormatsRes
         uploader,
         upload_date: ud,
         webpage_url,
+        // Sin formatos propios es una lista de varios videos: esa no sirve.
+        info: data.get("formats").is_some().then(|| Arc::new(Info { json: out.stdout, at: Instant::now() })),
     })
 }
 
@@ -257,55 +274,14 @@ pub fn pick_for_quality(quality: &str, video: &[FmtInfo], audio: &[FmtInfo]) -> 
     (0, 0)
 }
 
-pub struct Output {
-    status: bool,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-}
-
-pub fn run_with_timeout(mut c: Command, limit: Duration) -> Result<Output, String> {
-    use std::io::Read;
-    use std::process::Stdio;
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(|e| e.to_string())?;
-    let mut so = child.stdout.take().unwrap();
-    let mut se = child.stderr.take().unwrap();
-    let t1 = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = so.read_to_end(&mut v);
-        v
-    });
-    let t2 = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = se.read_to_end(&mut v);
-        v
-    });
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s.success(),
-            Ok(None) => {
-                if start.elapsed() > limit {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("timeout".into());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    Ok(Output { status, stdout: t1.join().unwrap_or_default(), stderr: t2.join().unwrap_or_default() })
-}
-
 pub fn enqueue_playlist(core: &Arc<Core>, url: &str, base: &Payload) -> Result<(usize, String), String> {
     let ytdlp = core.bins().yt_dlp.ok_or_else(|| tr(&core.lang(), "no_ytdlp"))?;
     let cookies = cookies::prepare(core, &base.cookies_browser);
     let mut c = util::cmd(&ytdlp);
-    c.args(["--flat-playlist", "-J", "--no-warnings"]).args(&cookies.args).arg(url);
-    let out = run_with_timeout(c, Duration::from_secs(120))?;
+    c.args(["--flat-playlist", "-J", "--no-warnings"]).args(&cookies.args).args(["--", url]);
+    let out = proc::run(c, Duration::from_secs(120), None)?;
     let data: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-    let mut count = 0;
+    let mut found = Vec::new();
     for e in data.get("entries").and_then(Value::as_array).into_iter().flatten() {
         let vid = e.get("id").and_then(Value::as_str);
         let mut vurl = e.get("url").and_then(Value::as_str).map(str::to_string);
@@ -313,7 +289,7 @@ pub fn enqueue_playlist(core: &Arc<Core>, url: &str, base: &Payload) -> Result<(
             vurl = vid.map(|v| format!("https://www.youtube.com/watch?v={v}"));
         }
         let Some(mut vurl) = vurl else { continue };
-        if !vurl.starts_with("http") {
+        if !util::is_web_url(&vurl) {
             match vid {
                 Some(v) => vurl = format!("https://www.youtube.com/watch?v={v}"),
                 None => continue,
@@ -333,23 +309,35 @@ pub fn enqueue_playlist(core: &Arc<Core>, url: &str, base: &Payload) -> Result<(
         p.meta_url = String::new();
         p.thumb_url = e.get("thumbnail").and_then(Value::as_str).unwrap_or("").to_string();
         p.playlist = true;
-        enqueue(core, p);
-        count += 1;
+        p.info = None;
+        found.push(p);
     }
+    let count = found.len();
+    enqueue_all(core, found);
     Ok((count, data.get("title").and_then(Value::as_str).unwrap_or("").to_string()))
 }
 
 // ====================================================================
 //  Cola
 // ====================================================================
-pub fn enqueue(core: &Arc<Core>, payload: Payload) -> i32 {
-    let title = if !payload.q_title.is_empty() { payload.q_title.clone() } else { payload.url.clone() };
-    enqueue_task(core, title, Task::Download(Box::new(payload)))
+pub fn enqueue(core: &Arc<Core>, payload: Payload) {
+    enqueue_all(core, vec![payload]);
 }
 
-pub fn enqueue_local(core: &Arc<Core>, payload: LocalPayload) -> i32 {
-    let title = Path::new(&payload.input).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| payload.input.clone());
-    enqueue_task(core, title, Task::Local(Box::new(payload)))
+pub fn enqueue_all(core: &Arc<Core>, payloads: Vec<Payload>) {
+    let named = payloads.into_iter().map(|p| {
+        let title = if !p.q_title.is_empty() { p.q_title.clone() } else { p.url.clone() };
+        (title, Task::Download(Box::new(p)))
+    });
+    enqueue_tasks(core, named.collect());
+}
+
+pub fn enqueue_local(core: &Arc<Core>, payloads: Vec<LocalPayload>) {
+    let named = payloads.into_iter().map(|p| {
+        let title = Path::new(&p.input).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.input.clone());
+        (title, Task::Local(Box::new(p)))
+    });
+    enqueue_tasks(core, named.collect());
 }
 
 /// Resumen de un trabajo para la lista: (detalle, tipo, miniatura). Tipo: 0 solo
@@ -381,18 +369,20 @@ pub fn describe(task: &Task) -> (String, i32, String) {
     }
 }
 
-fn enqueue_task(core: &Arc<Core>, title: String, task: Task) -> i32 {
-    let id = {
+/// Todos de una vez: la lista se vuelve a dibujar una sola, aunque sea una
+/// playlist de cientos de videos.
+fn enqueue_tasks(core: &Arc<Core>, tasks: Vec<(String, Task)>) {
+    {
         let mut q = core.queue.lock().unwrap();
         q.cancelled = false; // un trabajo nuevo reactiva la cola
-        q.seq += 1;
-        let id = q.seq;
-        q.jobs.push(Job { id, title, status: 0, output: String::new(), note: String::new(), task });
-        id
-    };
+        for (title, task) in tasks {
+            q.seq += 1;
+            let id = q.seq;
+            q.jobs.push(Job { id, title, status: 0, output: String::new(), note: String::new(), task });
+        }
+    }
     core.emit_queue();
     ensure_worker(core);
-    id
 }
 
 fn ensure_worker(core: &Arc<Core>) {
@@ -411,27 +401,27 @@ fn queue_run(core: Arc<Core>) {
     loop {
         let job = {
             let mut q = core.queue.lock().unwrap();
-            if q.cancelled {
+            let next = if q.cancelled { None } else { q.jobs.iter().position(|j| j.status == 0) };
+            let Some(i) = next else {
+                // Con el cerrojo tomado: si justo ahora llega otro trabajo, su
+                // hilo empieza despues de esto y no se le pisa el estado.
+                q.current = None;
                 q.worker_alive = false;
+                core.running.store(false, Ordering::SeqCst);
+                core.ui(|a| {
+                    use slint::ComponentHandle;
+                    a.global::<crate::S>().set_busy(false);
+                });
                 break;
-            }
-            let next = q.jobs.iter().position(|j| j.status == 0);
-            match next {
-                Some(i) => {
-                    q.jobs[i].status = 1;
-                    let job = q.jobs[i].clone();
-                    q.current = Some(job.id);
-                    job
-                }
-                None => {
-                    q.worker_alive = false;
-                    break;
-                }
-            }
+            };
+            q.jobs[i].status = 1;
+            let job = q.jobs[i].clone();
+            q.current = Some(job.id);
+            core.cancel.store(false, Ordering::SeqCst);
+            core.running.store(true, Ordering::SeqCst);
+            job
         };
         core.emit_queue();
-        core.cancel.store(false, Ordering::SeqCst);
-        core.running.store(true, Ordering::SeqCst);
         core.log(&format!("[>] {}", job.title));
         {
             let title = job.title.clone();
@@ -455,14 +445,7 @@ fn queue_run(core: Arc<Core>) {
             Task::Download(p) => download_worker(&core, p),
             Task::Local(p) => local_worker(&core, p),
         }
-        core.queue.lock().unwrap().current = None;
-        core.running.store(false, Ordering::SeqCst);
     }
-    core.queue.lock().unwrap().current = None;
-    core.ui(|a| {
-        use slint::ComponentHandle;
-        a.global::<crate::S>().set_busy(false);
-    });
     core.emit_queue();
 }
 
@@ -472,9 +455,9 @@ pub fn cancel_current(core: &Arc<Core>) {
 }
 
 pub fn cancel_all(core: &Arc<Core>) {
-    core.cancel.store(true, Ordering::SeqCst);
     {
         let mut q = core.queue.lock().unwrap();
+        core.cancel.store(true, Ordering::SeqCst);
         q.cancelled = true;
         q.jobs.retain(|j| j.status == 1);
     }
@@ -551,20 +534,26 @@ fn parse_percent(line: &str) -> Option<f64> {
     head[start..].parse::<f64>().ok().map(|v| v.clamp(0.0, 100.0))
 }
 
-fn run_ytdlp(core: &Core, cmd: Command, label: &str) -> i32 {
+/// `labels`: que se esta bajando en cada archivo, por orden.
+fn run_ytdlp(core: &Core, cmd: Command, labels: &[String]) -> i32 {
     core.stage(0);
     let lang = core.lang();
-    let mut last = Instant::now() - Duration::from_secs(1);
+    let mut last: Option<Instant> = None;
+    let mut files = 0;
     let rc = media::run_streaming(cmd, &core.cancel, |line| {
         let line = line.trim();
         if line.is_empty() {
             return;
         }
+        if line.starts_with("[download] Destination:") {
+            files += 1;
+        }
+        let label = &labels[(files.max(1) - 1).min(labels.len() - 1)];
         if line.starts_with("[download]") {
             if let Some(p) = parse_percent(line) {
-                if last.elapsed() > Duration::from_millis(100) || p >= 100.0 {
+                if last.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) || p >= 100.0 {
                     core.progress(Some((p / 100.0) as f32), Some(format!("{label}: {p:.1}%")));
-                    last = Instant::now();
+                    last = Some(Instant::now());
                 }
                 return;
             }
@@ -576,7 +565,7 @@ fn run_ytdlp(core: &Core, cmd: Command, label: &str) -> i32 {
         }
     });
     if rc == -1 {
-        core.log(&trf(&lang, "cancelled", &[("phase", label)]));
+        core.log(&trf(&lang, "cancelled", &[("phase", &labels[0])]));
     }
     rc
 }
@@ -622,7 +611,7 @@ fn run_ffmpeg(core: &Core, cmd: Command, duration: Option<f64>, label: &str) -> 
     core.stage(1);
     let lang = core.lang();
     let mut duration = duration;
-    let mut last = Instant::now() - Duration::from_secs(1);
+    let mut last: Option<Instant> = None;
     let rc = media::run_streaming(cmd, &core.cancel, |line| {
         let line = line.trim();
         if duration.is_none() && line.starts_with("Duration:") {
@@ -638,10 +627,10 @@ fn run_ffmpeg(core: &Core, cmd: Command, duration: Option<f64>, label: &str) -> 
         }
         if let Some(v) = line.strip_prefix("out_time_ms=").or_else(|| line.strip_prefix("out_time_us=")) {
             if let (Ok(us), Some(d)) = (v.parse::<f64>(), duration) {
-                if d > 0.0 && (last.elapsed() > Duration::from_millis(100)) {
+                if d > 0.0 && last.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) {
                     let pct = (us / 1_000_000.0 / d * 100.0).clamp(0.0, 100.0);
                     core.progress(Some((pct / 100.0) as f32), Some(format!("{label}: {pct:.1}%")));
-                    last = Instant::now();
+                    last = Some(Instant::now());
                 }
             }
             return;
@@ -665,34 +654,55 @@ fn run_ffmpeg(core: &Core, cmd: Command, duration: Option<f64>, label: &str) -> 
 // ====================================================================
 //  Auxiliares de argumentos
 // ====================================================================
+/// Recorte pedido en segundos: (inicio, fin opcional). None si no hay recorte.
+/// Un tiempo que no se entiende, o un final anterior al inicio, no cuenta (la
+/// interfaz lo muestra igual).
+fn trim_window(start: &str, end: &str) -> Option<(f64, Option<f64>)> {
+    let s = parse_secs(start).unwrap_or(0.0);
+    let e = parse_secs(end).filter(|e| *e > s);
+    (s > 0.0 || e.is_some()).then_some((s, e))
+}
+
 /// Recorte como opciones de ENTRADA (van antes de cada `-i`). Con `-ss` de
 /// entrada, un `-to` de salida se mide desde el inicio del recorte y acaba
 /// funcionando como una duracion; como opcion de entrada es una posicion absoluta.
-fn trim_in(start: &str, end: &str) -> Vec<String> {
-    let (s, e) = (start.trim(), end.trim());
-    let mut a = Vec::new();
-    if !s.is_empty() {
-        a.extend(["-ss".to_string(), s.to_string()]);
-    }
-    if !e.is_empty() {
-        a.extend(["-to".to_string(), e.to_string()]);
+fn trim_in(window: Option<(f64, Option<f64>)>) -> Vec<String> {
+    let Some((start, end)) = window else { return vec![] };
+    let mut a = vec!["-ss".to_string(), format!("{start:.3}")];
+    if let Some(e) = end {
+        a.extend(["-to".to_string(), format!("{e:.3}")]);
     }
     a
 }
 
-/// Recorte pedido en segundos: (inicio, fin opcional). None si no hay recorte
-/// o si algun tiempo no se entiende (entonces se descarga entero y se recorta
-/// con ffmpeg como antes).
-fn trim_window(p: &Payload) -> Option<(f64, Option<f64>)> {
-    let (s, e) = (p.trim_start.trim(), p.trim_end.trim());
-    if s.is_empty() && e.is_empty() {
-        return None;
+/// Lo que dura un archivo de `total` segundos despues del recorte.
+fn trimmed(total: Option<f64>, window: Option<(f64, Option<f64>)>) -> Option<f64> {
+    let Some((start, end)) = window else { return total };
+    let end = match (total, end) {
+        (Some(t), Some(e)) => t.min(e),
+        (t, e) => t.or(e)?,
+    };
+    Some((end - start).max(0.0))
+}
+
+/// Archivo de salida a medio hacer: si el trabajo falla o se cancela, se borra.
+/// Siempre es un nombre nuevo (`unique_path`), nunca un archivo del usuario.
+struct Partial<'a> {
+    path: &'a Path,
+    done: bool,
+}
+
+impl<'a> Partial<'a> {
+    fn new(path: &'a Path) -> Self {
+        Partial { path, done: false }
     }
-    let start = if s.is_empty() { 0.0 } else { parse_secs(s)? };
-    let end = if e.is_empty() { None } else { Some(parse_secs(e)?) };
-    match end {
-        Some(end) if end <= start => None,
-        _ => Some((start, end)),
+}
+
+impl Drop for Partial<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = std::fs::remove_file(self.path);
+        }
     }
 }
 
@@ -700,10 +710,12 @@ fn trim_window(p: &Payload) -> Option<(f64, Option<f64>)> {
 pub fn parse_secs(t: &str) -> Option<f64> {
     let mut total = 0.0;
     for part in t.split(':') {
-        let v: f64 = part.trim().parse().ok()?;
-        if !(v >= 0.0) {
+        let part = part.trim();
+        // Solo cifras: "inf", "nan" o "1e9" tambien son numeros para Rust.
+        if !part.chars().all(|c| c.is_ascii_digit() || c == '.') {
             return None;
         }
+        let v: f64 = part.parse().ok()?;
         total = total * 60.0 + v;
     }
     Some(total)
@@ -714,7 +726,7 @@ pub fn parse_secs(t: &str) -> Option<f64> {
 /// se copia tal cual desde el fotograma clave anterior al inicio, y el corte
 /// exacto lo hace despues LiquidCat con la GPU (ver `section_lead`).
 fn download_sections(p: &Payload) -> Vec<String> {
-    let Some((start, end)) = trim_window(p) else { return vec![] };
+    let Some((start, end)) = trim_window(&p.trim_start, &p.trim_end) else { return vec![] };
     let end = end.map(|e| e.to_string()).unwrap_or_else(|| "inf".into());
     vec!["--download-sections".into(), format!("*{start}-{end}")]
 }
@@ -733,15 +745,17 @@ fn h264_compat(p: &Payload) -> bool {
     p.quality.trim() == "h264"
 }
 
+/// Todas acaban en "/best": hay sitios que no dan el video y el audio por
+/// separado, y sin eso la descarga fallaba.
 fn video_format(p: &Payload) -> String {
     if h264_compat(p) {
-        return "bestvideo[vcodec^=avc1][ext=mp4]/bestvideo[vcodec^=avc1]/bestvideo[ext=mp4]/bestvideo".into();
+        return "bestvideo[vcodec^=avc1][ext=mp4]/bestvideo[vcodec^=avc1]/bestvideo[ext=mp4]/bestvideo/best".into();
     }
     let q = p.quality.trim();
     if !q.is_empty() && q.chars().all(|c| c.is_ascii_digit()) {
-        return format!("bestvideo[height<={q}]/best[height<={q}]");
+        return format!("bestvideo[height<={q}]/best[height<={q}]/bestvideo/best");
     }
-    p.video_id.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| "bestvideo".into())
+    p.video_id.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| "bestvideo/best".into())
 }
 
 fn push_meta(a: &mut Vec<String>, key: &str, value: &str) {
@@ -800,13 +814,14 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
     // aquí para que el archivo final no salga sin título/descripción.
     let mut payload = p.clone();
     if payload.meta_url.trim().is_empty() {
-        if let Ok(res) = fetch_formats(core, &payload.url, &payload.cookies_browser) {
+        if let Ok(res) = fetch_formats(core, &payload.url, &payload.cookies_browser, Some(&core.cancel)) {
             payload.meta_title = res.title;
             payload.meta_artist = res.uploader;
             payload.meta_description = res.description;
             payload.meta_date = res.upload_date;
             payload.meta_url = res.webpage_url;
             payload.thumb_url = res.thumbnail;
+            payload.info = res.info;
             if payload.q_title.trim().is_empty() {
                 payload.q_title = payload.meta_title.clone();
             }
@@ -817,7 +832,7 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
     let t = |k: &str| tr(&lang, k);
     *core.last_output.lock().unwrap() = String::new();
     {
-        let mut m = core.meta.lock().unwrap();
+        let mut m = core.job_meta.lock().unwrap();
         m.title = p.meta_title.clone();
         m.artist = p.meta_artist.clone();
         m.thumb = p.thumb_url.clone();
@@ -833,19 +848,18 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
     let ffprobe = bins.ffprobe.clone().unwrap_or_else(|| ffmpeg.with_file_name(format!("ffprobe{}", util::EXE)));
     let out_dir = p.out_dir.clone().filter(|d| !d.trim().is_empty()).map(PathBuf::from).unwrap_or_else(util::downloads_dir);
     let _ = std::fs::create_dir_all(&out_dir);
-    let tmp = std::env::temp_dir().join(format!(
-        "ytreenc_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
-    ));
-    let _ = std::fs::create_dir_all(&tmp);
+    let tmp = util::temp_path("job_");
+    if let Err(e) = util::private_dir(&tmp) {
+        core.finish(false, &trf(&lang, "error", &[("msg", &e.to_string())]));
+        return;
+    }
 
     let result = (|| -> Result<(), String> {
         let video_sel = video_format(p);
         let audio_sel = if h264_compat(p) {
-            "bestaudio[acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio".to_string()
+            "bestaudio[acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio/best".to_string()
         } else {
-            p.audio_id.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| "bestaudio".into())
+            p.audio_id.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| "bestaudio/best".into())
         };
         // Con recorte se descarga solo el fragmento (en video siempre; en
         // audio solo sin reencode, donde el corte se copia tal cual).
@@ -858,17 +872,39 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
                 ytd.extend(["--ffmpeg-location".to_string(), dir.to_string_lossy().to_string()]);
             }
         }
-        // La espera aleatoria solo se usa con playlists, y solo en la primera
-        // descarga de cada entrada: en un trabajo suelto es tiempo perdido.
-        let ytcmd = |fmt: &str, out: &Path, sleep: bool| {
+        // De donde sale: lo ya consultado, o el enlace. Las direcciones que da
+        // el sitio caducan a las horas; si aun asi una falla, yt-dlp vuelve al
+        // enlace por su cuenta.
+        const FRESH: Duration = Duration::from_secs(2 * 3600);
+        let saved = tmp.join("info.json");
+        let known = p.info.as_ref().filter(|i| i.at.elapsed() < FRESH).is_some_and(|i| std::fs::write(&saved, &i.json).is_ok());
+        let source = if known { vec!["--load-info-json".to_string(), saved.to_string_lossy().to_string()] } else { strs(["--", &p.url]) };
+        // Los formatos separados por comas se bajan en orden, en un solo
+        // proceso: quedan en src_1 (video) y src_2 (audio).
+        let ytcmd = |fmt: &str| {
             let mut c = util::cmd(&ytdlp);
-            c.args(["-f", fmt, "-o"]).arg(out).args(&ytd).args(&sections).args(["--newline", "--no-playlist"]);
-            if sleep {
-                c.args(["--sleep-interval", "3", "--max-sleep-interval", "10"]);
-            }
-            c.arg(&p.url);
+            // En la plantilla de yt-dlp, "%" es especial: la carpeta puede traerlo.
+            let out = format!("{}_%(autonumber)d.%(ext)s", tmp.join("src").to_string_lossy().replace('%', "%%"));
+            c.args(["-f", fmt, "-o", &out]).args(&ytd).args(&sections).args(["--newline", "--no-playlist"]);
+            c.args(["--concurrent-fragments", "4"]).args(&source);
             c
         };
+        // Preguntas cortas a yt-dlp sobre este enlace.
+        let ask = |args: &[&str]| -> Option<String> {
+            let mut c = util::cmd(&ytdlp);
+            c.args(args).args(["--no-warnings", "--no-playlist"]).args(&cookies.args).args(&source);
+            let o = proc::run(c, Duration::from_secs(90), Some(&core.cancel)).ok()?;
+            Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        // Entre videos de una playlist se espera un poco, para no disparar el
+        // limite de peticiones del sitio. En un trabajo suelto, no.
+        if p.playlist {
+            let wait = 3000 + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64 / 1000 % 7000);
+            let until = Instant::now() + Duration::from_millis(wait);
+            while Instant::now() < until && !core.cancel.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         let find = |prefix: &str| -> Option<PathBuf> {
             std::fs::read_dir(&tmp).ok()?.filter_map(Result::ok).map(|e| e.path()).find(|f| {
                 f.file_name().map(|n| n.to_string_lossy().starts_with(prefix)).unwrap_or(false)
@@ -879,37 +915,47 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             if !p.meta_title.trim().is_empty() {
                 return util::safe_name(&p.meta_title, "video");
             }
-            let o = util::cmd(&ytdlp).args(["--get-filename", "-o", "%(title)s", "--no-playlist"]).arg(&p.url).output();
-            match o {
-                Ok(o) => util::safe_name(String::from_utf8_lossy(&o.stdout).trim(), "video"),
-                Err(_) => "video".into(),
-            }
+            util::safe_name(&ask(&["--get-filename", "-o", "%(title)s"]).unwrap_or_default(), "video")
         };
         let cancelled = || core.cancel.load(Ordering::SeqCst);
+        let window = trim_window(&p.trim_start, &p.trim_end);
 
         // ---------------- modo solo audio ----------------
         if p.mode == "audio" {
             core.progress(Some(0.0), Some(t("dl_audio_only")));
-            let rc = run_ytdlp(core, ytcmd(&audio_sel, &tmp.join("audio_src.%(ext)s"), p.playlist), &t("dl_audio_only"));
+            let rc = run_ytdlp(core, ytcmd(&audio_sel), &[t("dl_audio_only")]);
             if rc != 0 || cancelled() {
                 return Err(t("failed_dl_audio"));
             }
-            let Some(audio_file) = find("audio_src.") else { return Err(t("failed_no_audio")) };
+            let Some(mut audio_file) = find("src_1.") else { return Err(t("failed_no_audio")) };
             let title = title_for();
+            // El sitio solo daba el video con su audio: se saca la pista tal cual.
+            if p.direct && media::probe_fps(&ffprobe, &audio_file).is_some() {
+                let from = audio_file.to_string_lossy().to_string();
+                let only = ["m4a", "mka"].into_iter().map(|e| tmp.join(format!("track.{e}"))).find(|to| {
+                    let mut args = strs(["-y", "-i", &from, "-vn", "-c:a", "copy"]);
+                    args.push(to.to_string_lossy().to_string());
+                    run_ffmpeg(core, ffmpeg_cmd(&ffmpeg, &args), None, &t("dl_audio_only")) == 0
+                });
+                audio_file = only.ok_or_else(|| t("failed_no_audio"))?;
+            }
             if p.direct {
                 let ext = audio_file.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or("m4a".into());
                 let out = util::unique_path(&out_dir.join(format!("{title}.{ext}")));
+                let mut part = Partial::new(&out);
                 std::fs::copy(&audio_file, &out).map_err(|e| e.to_string())?;
                 embed_audio_tags(core, &ffmpeg, &out, p, &tmp);
+                part.done = true;
                 core.finish_done(&out, "audio", None);
                 return Ok(());
             }
-            let duration = media::probe_duration(&ffprobe, &audio_file);
+            let duration = trimmed(media::probe_duration(&ffprobe, &audio_file), window);
             let (ac, ext) = media::audio_output(&p.audio_codec);
             let ac = media::audio_args(ac, &p.audio_codec, &p.audio_bitrate, p.audio_norm);
             let out = util::unique_path(&out_dir.join(format!("{title}.{ext}")));
-            let mut args = trim_in(&p.trim_start, &p.trim_end);
-            args.extend(["-y".to_string(), "-i".into(), audio_file.to_string_lossy().to_string()]);
+            let mut part = Partial::new(&out);
+            let mut args = trim_in(window);
+            args.extend(["-y".to_string(), "-i".into(), audio_file.to_string_lossy().to_string(), "-vn".into()]);
             args.extend(ac);
             args.extend(strs(["-map_metadata", "0", "-progress", "pipe:1", "-nostats"]));
             args.push(out.to_string_lossy().to_string());
@@ -920,35 +966,27 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
                 return Err(t("failed_conv_audio"));
             }
             embed_audio_tags(core, &ffmpeg, &out, p, &tmp);
+            part.done = true;
             core.finish_done(&out, "audio", duration);
             return Ok(());
         }
 
         // ---------------- modo video ----------------
         core.progress(Some(0.0), Some(t("dl_video")));
-        let rc = run_ytdlp(core, ytcmd(&video_sel, &tmp.join("video_src.%(ext)s"), p.playlist), &t("dl_video"));
-        if rc != 0 || cancelled() {
-            return Err(t("failed_no_video"));
-        }
-        core.progress(Some(0.0), Some(t("dl_audio")));
-        let rc = run_ytdlp(core, ytcmd(&audio_sel, &tmp.join("audio_src.%(ext)s"), false), &t("dl_audio"));
-        if rc != 0 || cancelled() {
-            return Err(t("failed_dl_audio"));
-        }
-        let (Some(video_file), Some(audio_file)) = (find("video_src."), find("audio_src.")) else {
-            return Err(t("failed_no_video"));
-        };
+        let rc = run_ytdlp(core, ytcmd(&format!("{video_sel},{audio_sel}")), &[t("dl_video"), t("dl_audio")]);
+        let video_file = find("src_1.").ok_or_else(|| t("failed_no_video"))?;
+        let audio_file = find("src_2.").filter(|_| rc == 0 && !cancelled()).ok_or_else(|| t("failed_dl_audio"))?;
         let title = title_for();
         let vs = video_file.to_string_lossy().to_string();
         let au = audio_file.to_string_lossy().to_string();
 
-        let window = trim_window(p);
         if p.direct && window.is_none() {
             let ext = video_file.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or("mp4".into());
             let out = util::unique_path(&out_dir.join(format!("{title}.{ext}")));
+            let mut part = Partial::new(&out);
             let mut args = strs(["-y", "-i"]);
             args.extend([vs, "-i".into(), au]);
-            args.extend(strs(["-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", "-map_metadata", "0"]));
+            args.extend(strs(["-map", "0:v:0", "-map", "1:a:0?", "-c", "copy", "-movflags", "+faststart", "-map_metadata", "0"]));
             args.extend(metadata_args(p.embed_meta, p));
             args.push(out.to_string_lossy().to_string());
             core.progress(Some(0.0), Some("Muxing…".into()));
@@ -956,7 +994,8 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             if rc != 0 || cancelled() {
                 return Err(t("failed_reencode"));
             }
-            handle_subtitles(core, &ytdlp, &ffmpeg, &p.url, p, &out, &tmp);
+            handle_subtitles(core, &ytdlp, &ffmpeg, p, &source, None, &out, &tmp);
+            part.done = true;
             core.finish_done(&out, "video", None);
             return Ok(());
         }
@@ -969,14 +1008,14 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
             let wanted = match end {
                 Some(end) => end - start,
                 None => {
-                    let o = util::cmd(&ytdlp).args(["--print", "duration", "--no-playlist"]).args(&ytd).arg(&p.url).output().ok()?;
-                    String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok()? - start
+                    ask(&["--print", "duration"])?.parse::<f64>().ok()? - start
                 }
             };
             (wanted > 0.0).then(|| (section_lead(&ffprobe, &video_file, wanted), section_lead(&ffprobe, &audio_file, wanted), wanted))
         });
         let duration = cut.map(|(_, _, wanted)| wanted).or_else(|| media::probe_duration(&ffprobe, &video_file));
         let out = util::unique_path(&out_dir.join(format!("{title}.{}", p.video.container)));
+        let mut part = Partial::new(&out);
         let audio_out = p.video.audio_args(&p.audio_bitrate, p.audio_norm);
         let src_fps = media::probe_fps(&ffprobe, &video_file);
         let build = |enc: Vec<String>| {
@@ -987,16 +1026,11 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
                     args.extend(["-ss".to_string(), format!("{lead_a:.3}"), "-i".into(), au.clone()]);
                     args.extend(["-t".to_string(), format!("{:.3}", wanted / p.video.rate())]);
                 }
-                // Sin recorte, o con tiempos que no se entendieron (se bajo
-                // entero): ffmpeg recorta con los tiempos tal cual.
-                None => {
-                    args.extend(trim_in(&p.trim_start, &p.trim_end));
-                    args.extend(["-i".to_string(), vs.clone()]);
-                    args.extend(trim_in(&p.trim_start, &p.trim_end));
-                    args.extend(["-i".to_string(), au.clone()]);
-                }
+                // Sin recorte. Tampoco se toca si no se supo cuanto dura el
+                // video: el fragmento ya empieza casi donde se pidio.
+                None => args.extend(["-i".to_string(), vs.clone(), "-i".into(), au.clone()]),
             }
-            args.extend(strs(["-map", "0:v:0", "-map", "1:a:0"]));
+            args.extend(strs(["-map", "0:v:0", "-map", "1:a:0?"]));
             args.extend(enc);
             args.extend(audio_out.clone());
             args.extend(p.video.mux_args());
@@ -1011,8 +1045,9 @@ pub fn download_worker(core: &Arc<Core>, p: &Payload) {
         if rc != 0 || cancelled() {
             return Err(t("failed_reencode"));
         }
-        handle_subtitles(core, &ytdlp, &ffmpeg, &p.url, p, &out, &tmp);
-        core.finish_done(&out, "video", duration);
+        handle_subtitles(core, &ytdlp, &ffmpeg, p, &source, window, &out, &tmp);
+        part.done = true;
+        core.finish_done(&out, "video", duration.map(|d| d / p.video.rate()));
         Ok(())
     })();
 
@@ -1045,10 +1080,7 @@ fn fetch_cover(p: &Payload, tmp: &Path) -> Option<PathBuf> {
         if let Some(bytes) = crate::deps::fetch_bytes(&url, 8_000_000) {
             let dest = tmp.join("cover.jpg");
             // se normaliza a JPEG por si la miniatura llega en WebP
-            let ok = image::load_from_memory(&bytes)
-                .ok()
-                .map(|img| img.to_rgb8().save_with_format(&dest, image::ImageFormat::Jpeg).is_ok())
-                .unwrap_or(false);
+            let ok = util::decode_image(&bytes).is_some_and(|img| img.to_rgb8().save_with_format(&dest, image::ImageFormat::Jpeg).is_ok());
             if ok {
                 return Some(dest);
             }
@@ -1057,22 +1089,28 @@ fn fetch_cover(p: &Payload, tmp: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Cambia `dst` por `src`. Si otro programa lo tiene abierto (el antivirus
+/// suele revisarlo recien creado) se reintenta; si no hay manera, `dst` se
+/// queda como estaba.
 fn replace_file(src: &Path, dst: &Path) -> bool {
-    if std::fs::rename(src, dst).is_ok() {
-        return true;
+    for _ in 0..10 {
+        if std::fs::rename(src, dst).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(150));
     }
-    // En Windows el rename puede fallar si otro proceso tiene el archivo
-    // abierto; se intenta sobrescribir sin borrar el original primero.
-    let ok = std::fs::copy(src, dst).is_ok();
     let _ = std::fs::remove_file(src);
-    ok
+    false
 }
+
+/// Las tareas cortas de ffmpeg (etiquetas, caratulas): copian, no codifican.
+const QUICK: Duration = Duration::from_secs(15 * 60);
 
 /// Añade metadatos y/o carátula a un audio, conservando los tags existentes.
 /// Si la carátula falla, reintenta solo con metadatos para no perderlos.
-fn tag_audio(ffmpeg: &Path, audio: &Path, ext: &str, meta: &[String], cover: Option<&Path>) -> Result<(), String> {
+fn tag_audio(core: &Core, ffmpeg: &Path, audio: &Path, ext: &str, meta: &[String], cover: Option<&Path>) -> Result<(), String> {
     let stem = audio.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let tagged = audio.with_file_name(format!("{stem}_tagged.{ext}"));
+    let tagged = util::unique_path(&audio.with_file_name(format!("{stem}_tagged.{ext}")));
     let mut args = strs(["-y", "-i"]);
     args.push(audio.to_string_lossy().to_string());
     if let Some(c) = cover {
@@ -1087,8 +1125,10 @@ fn tag_audio(ffmpeg: &Path, audio: &Path, ext: &str, meta: &[String], cover: Opt
     args.extend(strs(["-map_metadata", "0"]));
     args.extend_from_slice(meta);
     args.push(tagged.to_string_lossy().to_string());
-    let out = util::cmd(ffmpeg).args(&args).output().map_err(|e| e.to_string())?;
-    if out.status.success() && tagged.exists() {
+    let out = proc::run(ffmpeg_cmd(ffmpeg, &args), QUICK, Some(&core.cancel)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tagged);
+    })?;
+    if out.ok && tagged.exists() {
         if replace_file(&tagged, audio) {
             return Ok(());
         }
@@ -1130,7 +1170,7 @@ fn embed_audio_tags(core: &Core, ffmpeg: &Path, audio: &Path, p: &Payload, tmp: 
         return;
     }
     if let Some(c) = cover.as_deref() {
-        match tag_audio(ffmpeg, audio, &ext, &meta, Some(c)) {
+        match tag_audio(core, ffmpeg, audio, &ext, &meta, Some(c)) {
             Ok(()) => return,
             Err(e) => {
                 core.log(&trf(&lang, "cover_failed", &[("msg", &e.chars().take(200).collect::<String>())]));
@@ -1141,7 +1181,7 @@ fn embed_audio_tags(core: &Core, ffmpeg: &Path, audio: &Path, p: &Payload, tmp: 
         }
     }
     if !meta.is_empty() {
-        if let Err(e) = tag_audio(ffmpeg, audio, &ext, &meta, None) {
+        if let Err(e) = tag_audio(core, ffmpeg, audio, &ext, &meta, None) {
             core.log(&trf(&lang, "tags_failed", &[("msg", &e.chars().take(200).collect::<String>())]));
         }
     }
@@ -1149,12 +1189,10 @@ fn embed_audio_tags(core: &Core, ffmpeg: &Path, audio: &Path, p: &Payload, tmp: 
 
 /// Índice global del stream de carátula incrustada, si existe.
 fn attached_pic_index(ffprobe: &Path, media: &Path) -> Option<u32> {
-    let out = util::cmd(ffprobe)
-        .args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=index:stream_disposition=attached_pic", "-of", "json"])
-        .arg(media)
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let mut c = util::cmd(ffprobe);
+    c.args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=index:stream_disposition=attached_pic", "-of", "json"]).arg(media);
+    let out = proc::run(c, Duration::from_secs(60), None).ok()?;
+    if !out.ok {
         return None;
     }
     let data: Value = serde_json::from_slice(&out.stdout).ok()?;
@@ -1168,14 +1206,12 @@ fn attached_pic_index(ffprobe: &Path, media: &Path) -> Option<u32> {
 }
 
 fn extract_cover(ffmpeg: &Path, src: &Path, stream: u32, dest: &Path) -> bool {
-    util::cmd(ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+    let mut c = util::cmd(ffmpeg);
+    c.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(src)
         .args(["-map", &format!("0:{stream}"), "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2"])
-        .arg(dest)
-        .output()
-        .map(|o| o.status.success() && dest.exists())
-        .unwrap_or(false)
+        .arg(dest);
+    proc::run(c, Duration::from_secs(60), None).is_ok_and(|o| o.ok) && dest.exists()
 }
 
 /// Conserva la carátula de un archivo local al reencodearlo a un formato que la soporta.
@@ -1185,35 +1221,34 @@ fn attach_local_cover(core: &Core, ffmpeg: &Path, ffprobe: &Path, src: &Path, au
         return;
     }
     let Some(stream) = attached_pic_index(ffprobe, src) else { return };
-    let cover = std::env::temp_dir().join(format!(
-        "liquidcat_cover_{}_{}.jpg",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
-    ));
+    let cover = util::temp_path("cover_").with_extension("jpg");
     if !extract_cover(ffmpeg, src, stream, &cover) {
         return;
     }
-    if let Err(e) = tag_audio(ffmpeg, audio, &ext, &[], Some(&cover)) {
+    if let Err(e) = tag_audio(core, ffmpeg, audio, &ext, &[], Some(&cover)) {
         let lang = core.lang();
         core.log(&trf(&lang, "cover_failed", &[("msg", &e.chars().take(200).collect::<String>())]));
     }
     let _ = std::fs::remove_file(&cover);
 }
 
-/// Descarga subtitulos y los incrusta (mp4) o los deja junto al archivo (best-effort).
-fn handle_subtitles(core: &Core, ytdlp: &Path, ffmpeg: &Path, url: &str, p: &Payload, out: &Path, tmp: &Path) {
+/// Descarga subtitulos y los incrusta o los deja junto al archivo (best-effort).
+/// `window`: el recorte del video, para que los tiempos sigan cuadrando.
+#[allow(clippy::too_many_arguments)]
+fn handle_subtitles(core: &Core, ytdlp: &Path, ffmpeg: &Path, p: &Payload, source: &[String], window: Option<(f64, Option<f64>)>, out: &Path, tmp: &Path) {
     if !p.subs {
         return;
     }
-    let sub_base = tmp.join("subs");
     let cookies = cookies::prepare(core, &p.cookies_browser);
-    let _ = util::cmd(ytdlp)
-        .args(["--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "en,es", "--convert-subs", "srt"])
+    let mut c = util::cmd(ytdlp);
+    c.args(["--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "en,es", "--convert-subs", "srt"])
         .args(&cookies.args)
-        .arg("-o")
-        .arg(&sub_base)
-        .args(["--no-playlist", url])
-        .output();
+        .args(["-o", &tmp.join("subs").to_string_lossy().replace('%', "%%")]);
+    if let Some(dir) = ffmpeg.parent().filter(|d| !d.as_os_str().is_empty()) {
+        c.arg("--ffmpeg-location").arg(dir);
+    }
+    c.arg("--no-playlist").args(source);
+    let _ = proc::run(c, Duration::from_secs(180), Some(&core.cancel));
     let mut srts: Vec<PathBuf> = std::fs::read_dir(tmp)
         .into_iter()
         .flatten()
@@ -1222,42 +1257,42 @@ fn handle_subtitles(core: &Core, ytdlp: &Path, ffmpeg: &Path, url: &str, p: &Pay
         .filter(|f| f.extension().map(|e| e == "srt").unwrap_or(false))
         .collect();
     srts.sort();
-    let Some(first) = srts.first() else { return };
-    // Con otra velocidad, los tiempos de los subtitulos cambian igual.
-    if !p.direct && p.video.rate() != 1.0 {
+    if srts.is_empty() {
+        return;
+    }
+    let speed = if p.direct { 1.0 } else { p.video.rate() };
+    if speed != 1.0 || window.is_some() {
         for s in &srts {
             if let Ok(text) = std::fs::read_to_string(s) {
-                let _ = std::fs::write(s, output::rescale_srt(&text, p.video.rate()));
+                let _ = std::fs::write(s, output::retime_srt(&text, window.unwrap_or((0.0, None)), speed));
             }
         }
     }
     let ext = out.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let sub_codec = output::subtitle_codec(&ext).filter(|_| p.subs_embed);
-    if let Some(sub_codec) = sub_codec {
-        let stem = out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let tmp_out = out.with_file_name(format!("{stem}_subbed.{ext}"));
-        let ok = util::cmd(ffmpeg)
-            .args(["-y", "-i"])
-            .arg(out)
-            .arg("-i")
-            .arg(first)
-            .args(["-map", "0", "-map", "1", "-c", "copy", "-c:s", sub_codec, "-map_metadata", "0"])
-            .arg(&tmp_out)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if ok && tmp_out.exists() {
-            let _ = std::fs::rename(&tmp_out, out);
+    let stem = out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    // "subs.en.srt" -> "en"
+    let lang = |s: &Path| s.file_stem().and_then(|n| Path::new(n).extension()).map(|l| l.to_string_lossy().to_string()).unwrap_or_default();
+    if let Some(sub_codec) = output::subtitle_codec(&ext).filter(|_| p.subs_embed) {
+        let tmp_out = util::unique_path(&out.with_file_name(format!("{stem}_subbed.{ext}")));
+        let mut c = util::cmd(ffmpeg);
+        c.args(["-y", "-i"]).arg(out);
+        for s in &srts {
+            c.arg("-i").arg(s);
+        }
+        c.args(["-map", "0"]);
+        for (i, s) in srts.iter().enumerate() {
+            let code = match lang(s).as_str() { "en" => "eng", "es" => "spa", _ => "und" };
+            c.args(["-map", &(i + 1).to_string(), &format!("-metadata:s:s:{i}"), &format!("language={code}")]);
+        }
+        c.args(["-c", "copy", "-c:s", sub_codec, "-map_metadata", "0"]).args(p.video.mux_args()).arg(&tmp_out);
+        if proc::run(c, QUICK, Some(&core.cancel)).is_ok_and(|o| o.ok) {
+            replace_file(&tmp_out, out);
         } else {
             let _ = std::fs::remove_file(&tmp_out);
         }
     } else {
         for s in &srts {
-            let name = s.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            // "subs.en.srt" -> "<video>.en.srt"
-            let suffix = name.strip_prefix("subs").unwrap_or(&name);
-            let stem = out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let _ = std::fs::copy(s, out.with_file_name(format!("{stem}{suffix}")));
+            let _ = std::fs::copy(s, util::unique_path(&out.with_file_name(format!("{stem}.{}.srt", lang(s)))));
         }
     }
 }
@@ -1267,7 +1302,7 @@ fn handle_subtitles(core: &Core, ytdlp: &Path, ffmpeg: &Path, url: &str, p: &Pay
 // ====================================================================
 pub fn local_worker(core: &Arc<Core>, p: &LocalPayload) {
     *core.last_output.lock().unwrap() = String::new();
-    *core.meta.lock().unwrap() = Default::default();
+    *core.job_meta.lock().unwrap() = Default::default();
     let lang = core.lang();
     let t = |k: &str| tr(&lang, k);
     let bins = core.bins();
@@ -1283,19 +1318,22 @@ pub fn local_worker(core: &Arc<Core>, p: &LocalPayload) {
     }
     let out_dir = if p.out_dir.trim().is_empty() { util::downloads_dir() } else { PathBuf::from(p.out_dir.trim()) };
     let _ = std::fs::create_dir_all(&out_dir);
-    let duration = media::probe_duration(&ffprobe, &src);
+    let window = trim_window(&p.trim_start, &p.trim_end);
+    let duration = trimmed(media::probe_duration(&ffprobe, &src), window);
     let stem = util::safe_name(&src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), "archivo");
     let input = src.to_string_lossy().to_string();
     let cancelled = || core.cancel.load(Ordering::SeqCst);
 
     match p.mode.as_str() {
         "gif" => {
-            let fps = if p.gif_fps.trim().is_empty() { "12" } else { p.gif_fps.trim() };
-            let width = if p.gif_width.trim().is_empty() { "480" } else { p.gif_width.trim() };
+            // Van dentro de un filtro de ffmpeg: solo numeros, y razonables.
+            let fps = p.gif_fps.trim().parse::<u32>().unwrap_or(12).clamp(1, 50);
+            let width = p.gif_width.trim().parse::<u32>().unwrap_or(480).clamp(16, 3840);
             let out = util::unique_path(&out_dir.join(format!("{stem}.gif")));
             let vf = format!("fps={fps},scale={width}:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse");
+            let mut part = Partial::new(&out);
             let mut args = strs(["-y"]);
-            args.extend(trim_in(&p.trim_start, &p.trim_end));
+            args.extend(trim_in(window));
             args.extend(["-i".to_string(), input]);
             args.extend(["-vf".to_string(), vf]);
             args.extend(strs(["-loop", "0", "-progress", "pipe:1", "-nostats"]));
@@ -1306,14 +1344,16 @@ pub fn local_worker(core: &Arc<Core>, p: &LocalPayload) {
                 core.finish(false, &t("failed_reencode"));
                 return;
             }
+            part.done = true;
             core.finish_done(&out, "gif", duration);
         }
         "audio" => {
             let (ac, ext) = media::audio_output(&p.audio_codec);
             let ac = media::audio_args(ac, &p.audio_codec, "", p.audio_norm);
             let out = util::unique_path(&out_dir.join(format!("{stem}.{ext}")));
+            let mut part = Partial::new(&out);
             let mut args = strs(["-y"]);
-            args.extend(trim_in(&p.trim_start, &p.trim_end));
+            args.extend(trim_in(window));
             args.extend(["-i".to_string(), input]);
             args.push("-vn".into());
             args.extend(ac);
@@ -1327,15 +1367,17 @@ pub fn local_worker(core: &Arc<Core>, p: &LocalPayload) {
                 return;
             }
             attach_local_cover(core, &ffmpeg, &ffprobe, &src, &out);
+            part.done = true;
             core.finish_done(&out, "audio", duration);
         }
         _ => {
             let out = util::unique_path(&out_dir.join(format!("{stem}.{}", p.video.container)));
+            let mut part = Partial::new(&out);
             let audio_out = p.video.audio_args("", false);
             let src_fps = media::probe_fps(&ffprobe, &src);
             let build = |enc: Vec<String>| {
                 let mut args = strs(["-y"]);
-                args.extend(trim_in(&p.trim_start, &p.trim_end));
+                args.extend(trim_in(window));
                 args.extend(["-i".to_string(), input.clone()]);
                 args.extend(enc);
                 args.extend(audio_out.clone());
@@ -1350,7 +1392,188 @@ pub fn local_worker(core: &Arc<Core>, p: &LocalPayload) {
                 core.finish(false, &t("failed_reencode"));
                 return;
             }
-            core.finish_done(&out, "video", duration);
+            part.done = true;
+            core.finish_done(&out, "video", duration.map(|d| d / p.video.rate()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_only_digits() {
+        assert_eq!(parse_secs("1:30.5"), Some(90.5));
+        assert_eq!(parse_secs("01:01:30"), Some(3690.0));
+        for bad in ["", "inf", "nan", "1e9", "-5", "1::2", "10s", "-f lavfi"] {
+            assert_eq!(parse_secs(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn trim_windows() {
+        assert_eq!(trim_window("", ""), None);
+        assert_eq!(trim_window("0:10", ""), Some((10.0, None)));
+        // un final anterior al inicio no cuenta
+        assert_eq!(trim_window("0:30", "0:10"), Some((30.0, None)));
+        assert_eq!(trim_in(trim_window("", "5")), ["-ss", "0.000", "-to", "5.000"]);
+        assert_eq!(trimmed(Some(60.0), Some((10.0, Some(90.0)))), Some(50.0));
+        assert_eq!(trimmed(Some(60.0), None), Some(60.0));
+    }
+
+    // ---- trabajos de verdad: cargo test real_ -- --ignored --test-threads=1
+    // Usan el yt-dlp y el ffmpeg instalados y escriben en una carpeta temporal.
+
+    /// Sirve un archivo por http, como un sitio que da video y audio juntos.
+    fn serve(file: PathBuf) -> String {
+        use std::io::{BufRead, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/{}", l.local_addr().unwrap(), file.file_name().unwrap().to_string_lossy());
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let body = std::fs::read(&file).unwrap();
+                let lines: Vec<String> = std::io::BufReader::new(c.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let head = lines.first().is_some_and(|l| l.starts_with("HEAD"));
+                // Sin trozos (Range) no se puede bajar solo un recorte.
+                let range = lines.iter().find_map(|l| l.to_lowercase().strip_prefix("range: bytes=")?.split('-').next()?.parse::<usize>().ok());
+                let (from, size) = (range.unwrap_or(0).min(body.len()), body.len());
+                let body = &body[from..];
+                let status = if range.is_some() { format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{size}", size - 1) } else { "200 OK".into() };
+                let mut c = c;
+                let _ = write!(c, "HTTP/1.1 {status}\r\nAccept-Ranges: bytes\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                if !head {
+                    let _ = c.write_all(body);
+                }
+            }
+        });
+        url
+    }
+
+    struct Lab {
+        core: Arc<Core>,
+        dir: PathBuf,
+    }
+
+    impl Lab {
+        fn new() -> Lab {
+            let dir = util::temp_path("lab_");
+            std::fs::create_dir_all(dir.join("out")).unwrap();
+            std::env::set_var("APPDATA", &dir);
+            let core = Core::new(slint::Weak::default());
+            core.cfg.lock().unwrap().set_pref("notify_on_done", false.into());
+            core.refresh_bins();
+            Lab { core, dir }
+        }
+
+        /// 6 s de video; `args`: que pistas lleva.
+        fn clip(&self, name: &str, args: &str) -> PathBuf {
+            let to = self.dir.join(name);
+            let ok = util::cmd(self.core.bins().ffmpeg.unwrap()).args(["-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=6"]).args(args.split_whitespace()).arg(&to).status();
+            assert!(ok.unwrap().success());
+            to
+        }
+
+        fn payload(&self, url: &str) -> Payload {
+            let video = VideoOut { container: "mp4".into(), codec: "h264".into(), ..Default::default() };
+            let out = self.dir.join("out").to_string_lossy().to_string();
+            Payload { url: url.into(), mode: "video".into(), vendor: "cpu".into(), cq: 30, video, out_dir: Some(out), audio_codec: "mp3".into(), ..Default::default() }
+        }
+
+        fn files(&self) -> Vec<PathBuf> {
+            let mut v: Vec<_> = std::fs::read_dir(self.dir.join("out")).unwrap().flatten().map(|e| e.path()).collect();
+            v.sort();
+            v
+        }
+
+        /// Hace el trabajo; devuelve lo que dejo en la carpeta (y la vacia).
+        fn run(&self, p: &Payload) -> Vec<(String, f64, String)> {
+            let t = Instant::now();
+            download_worker(&self.core, p);
+            let probe = self.core.bins().ffprobe.unwrap();
+            let mut made = Vec::new();
+            for f in self.files() {
+                let o = util::cmd(&probe).args(["-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0"]).arg(&f).output().unwrap();
+                let codecs = String::from_utf8_lossy(&o.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+                made.push((f.file_name().unwrap().to_string_lossy().to_string(), media::probe_duration(&probe, &f).unwrap_or(0.0), codecs));
+                std::fs::remove_file(f).unwrap();
+            }
+            println!("{:.1}s {made:?} {}", t.elapsed().as_secs_f32(), self.core.last_log.lock().unwrap());
+            made
+        }
+    }
+
+    impl Drop for Lab {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn real_single_file_sites() {
+        let lab = Lab::new();
+        let both = serve(lab.clip("junto.mp4", "-f lavfi -i sine=d=6 -c:v libx264 -g 30 -c:a aac"));
+        let mute = serve(lab.clip("mudo.mp4", "-c:v libx264"));
+        let near = |a: f64, b: f64| (a - b).abs() < 0.35;
+        // tal cual, convertido, solo audio tal cual y convertido
+        let base = lab.payload(&both);
+        let r = lab.run(&Payload { direct: true, ..base.clone() });
+        assert!(r.len() == 1 && r[0].2 == "h264 aac" && near(r[0].1, 6.0));
+        let r = lab.run(&Payload { trim_start: "1".into(), trim_end: "0:03".into(), video: VideoOut { speed: 2.0, ..base.video.clone() }, ..base.clone() });
+        assert!(r.len() == 1 && r[0].2 == "h264 aac" && near(r[0].1, 1.0));
+        let r = lab.run(&Payload { mode: "audio".into(), direct: true, ..base.clone() });
+        assert!(r.len() == 1 && r[0].2 == "aac" && r[0].0.ends_with(".m4a"));
+        let r = lab.run(&Payload { mode: "audio".into(), trim_end: "2".into(), ..base.clone() });
+        assert!(r.len() == 1 && r[0].2 == "mp3" && near(r[0].1, 2.0));
+        let r = lab.run(&lab.payload(&mute));
+        assert!(r.len() == 1 && r[0].2 == "h264");
+        // un "enlace" que es una opcion no se ejecuta
+        assert!(lab.run(&lab.payload("--version")).is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn real_cancel_leaves_nothing() {
+        let lab = Lab::new();
+        let input = lab.clip("largo.mp4", "-c:v libx264").to_string_lossy().to_string();
+        let video = VideoOut { container: "mkv".into(), codec: "av1".into(), height: None, ..Default::default() };
+        let p = LocalPayload { input, out_dir: lab.dir.join("out").to_string_lossy().to_string(), mode: "video".into(), vendor: "cpu".into(), video, cq: 1, ..Default::default() };
+        enqueue_local(&lab.core, vec![p.clone(), p.clone(), p]);
+        let wait = |what: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !what() && t.elapsed().as_secs() < 20 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(what());
+        };
+        let states = || lab.core.queue.lock().unwrap().jobs.iter().map(|j| j.status).collect::<Vec<_>>();
+        wait(&|| !lab.files().is_empty());
+        cancel_current(&lab.core);
+        // el siguiente sigue solo, y al cancelar todo no queda nada a medias
+        wait(&|| states() == [3, 1, 0] && lab.files().len() == 1);
+        cancel_all(&lab.core);
+        wait(&|| !lab.core.running.load(Ordering::SeqCst));
+        assert!(lab.files().is_empty(), "{:?}", lab.files());
+        let q = lab.core.queue.lock().unwrap();
+        assert!(q.current.is_none() && !q.worker_alive);
+    }
+
+    /// Con internet: el primer video de YouTube (19 s, con subtitulos).
+    #[test]
+    #[ignore]
+    fn real_youtube() {
+        let lab = Lab::new();
+        let url = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+        let t = Instant::now();
+        let r = fetch_formats(&lab.core, url, "", None).unwrap();
+        println!("consulta {:.1}s: {}", t.elapsed().as_secs_f32(), r.title);
+        let base = Payload { meta_url: r.webpage_url, meta_title: r.title, thumb_url: r.thumbnail, info: r.info, embed_meta: true, embed_thumb: true, subs: true, subs_embed: true, ..lab.payload(url) };
+        let r = lab.run(&Payload { trim_start: "5".into(), trim_end: "12".into(), ..base.clone() });
+        assert!(r.len() == 1 && r[0].2.starts_with("h264 aac mov_text") && (r[0].1 - 7.0).abs() < 0.5);
+        let r = lab.run(&Payload { direct: true, subs_embed: false, quality: "h264".into(), ..base.clone() });
+        assert!(r.iter().any(|f| f.0.ends_with(".mp4") && f.2 == "h264 aac") && r.iter().any(|f| f.0.ends_with(".en.srt")));
+        let r = lab.run(&Payload { mode: "audio".into(), subs: false, ..base });
+        assert!(r.len() == 1 && r[0].2 == "mp3 mjpeg");
     }
 }

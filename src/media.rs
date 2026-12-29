@@ -1,5 +1,5 @@
 //! ffmpeg: encoders, argumentos y ejecucion con progreso/cancelacion.
-use crate::util;
+use crate::{proc, util};
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
@@ -31,6 +31,9 @@ pub fn encoder_for(vendor: &str, codec: &str) -> &'static str {
     }
 }
 
+/// Limite para las preguntas rapidas a ffmpeg y ffprobe.
+const SHORT: Duration = Duration::from_secs(60);
+
 static ENCODERS: Mutex<Option<(String, HashSet<String>)>> = Mutex::new(None);
 
 /// Consulta (con cache) si el ffmpeg en uso trae un encoder.
@@ -42,8 +45,9 @@ pub fn encoder_available(ffmpeg: &Path, name: &str) -> bool {
             return set.contains(name);
         }
     }
-    let out = util::cmd(ffmpeg).args(["-hide_banner", "-encoders"]).output();
-    let Ok(out) = out else { return false };
+    let mut c = util::cmd(ffmpeg);
+    c.args(["-hide_banner", "-encoders"]);
+    let Ok(out) = proc::run(c, SHORT, None) else { return false };
     let text = String::from_utf8_lossy(&out.stdout);
     let set: HashSet<String> = text
         .lines()
@@ -51,7 +55,7 @@ pub fn encoder_available(ffmpeg: &Path, name: &str) -> bool {
             let mut p = l.split_whitespace();
             let flags = p.next()?;
             let name = p.next()?;
-            (flags.len() == 6 && "VAS".contains(&flags[..1])).then(|| name.to_string())
+            (flags.len() == 6 && flags.starts_with(['V', 'A', 'S'])).then(|| name.to_string())
         })
         .collect();
     let r = set.contains(name);
@@ -115,28 +119,29 @@ pub fn audio_args(mut args: Vec<String>, codec: &str, bitrate: &str, norm: bool)
 
 pub fn probe_duration(ffprobe: &Path, media: &Path) -> Option<f64> {
     let run = |entry: &str| {
-        util::cmd(ffprobe)
-            .args(["-v", "error", "-show_entries", entry, "-of", "default=noprint_wrappers=1:nokey=1"])
-            .arg(media)
-            .output()
+        let mut c = util::cmd(ffprobe);
+        c.args(["-v", "error", "-show_entries", entry, "-of", "default=noprint_wrappers=1:nokey=1"]).arg(media);
+        proc::run(c, SHORT, None)
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
     };
     if let Some(out) = run("format=duration") {
-        if let Ok(v) = out.trim().parse::<f64>() {
+        if let Some(v) = seconds(&out) {
             return Some(v);
         }
     }
-    run("stream=duration")?.split_whitespace().find_map(|t| t.parse::<f64>().ok())
+    run("stream=duration")?.split_whitespace().find_map(seconds)
+}
+
+fn seconds(t: &str) -> Option<f64> {
+    t.trim().parse().ok().filter(|v: &f64| v.is_finite() && *v > 0.0)
 }
 
 /// Cadencia del video ("30000/1001"), si se conoce.
 pub fn probe_fps(ffprobe: &Path, media: &Path) -> Option<String> {
-    let o = util::cmd(ffprobe)
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "default=noprint_wrappers=1:nokey=1"])
-        .arg(media)
-        .output()
-        .ok()?;
+    let mut c = util::cmd(ffprobe);
+    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "default=noprint_wrappers=1:nokey=1"]).arg(media);
+    let o = proc::run(c, SHORT, None).ok()?;
     let text = String::from_utf8_lossy(&o.stdout);
     let rate = text.lines().next()?.trim();
     let (n, d) = rate.split_once('/')?;
@@ -171,21 +176,11 @@ fn pump<R: Read + Send + 'static>(mut r: R, tx: mpsc::Sender<String>) {
     });
 }
 
-fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(windows)]
-    {
-        // yt-dlp.exe (PyInstaller) lanza un proceso hijo: hay que matar todo el arbol.
-        let _ = util::cmd("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// Ejecuta un proceso entregando cada linea (stdout y stderr) a `on_line`.
 /// Devuelve el codigo de salida, o -1 si se cancelo, o -2 si no pudo iniciar.
 pub fn run_streaming(mut c: Command, cancel: &AtomicBool, mut on_line: impl FnMut(&str)) -> i32 {
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match c.spawn() {
+    let mut tree = match proc::Tree::spawn(&mut c) {
         Ok(ch) => ch,
         Err(e) => {
             on_line(&format!("ERROR: {e}"));
@@ -193,10 +188,10 @@ pub fn run_streaming(mut c: Command, cancel: &AtomicBool, mut on_line: impl FnMu
         }
     };
     let (tx, rx) = mpsc::channel::<String>();
-    if let Some(o) = child.stdout.take() {
+    if let Some(o) = tree.child.stdout.take() {
         pump(o, tx.clone());
     }
-    if let Some(e) = child.stderr.take() {
+    if let Some(e) = tree.child.stderr.take() {
         pump(e, tx.clone());
     }
     drop(tx);
@@ -207,9 +202,9 @@ pub fn run_streaming(mut c: Command, cancel: &AtomicBool, mut on_line: impl FnMu
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if cancel.load(Ordering::SeqCst) {
-            kill_tree(&mut child);
+            tree.kill();
             return -1;
         }
     }
-    child.wait().ok().and_then(|s| s.code()).unwrap_or(-3)
+    tree.child.wait().ok().and_then(|s| s.code()).unwrap_or(-3)
 }

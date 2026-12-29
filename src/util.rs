@@ -74,17 +74,89 @@ pub fn human_size_tight(n: f64) -> String {
     format!("{:.1}TB", x)
 }
 
-/// Quita caracteres no validos en nombres de archivo de Windows.
+/// Un enlace normal de internet (nada de rutas, opciones ni otros esquemas).
+pub fn is_web_url(u: &str) -> bool {
+    let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"));
+    rest.is_some_and(|r| r.contains('.') && !r.starts_with('.')) && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Archivos que la app crea y se pueden abrir con un clic. Cualquier otra cosa
+/// que aparezca en el historial (un .exe, un .bat) no se ejecuta.
+pub fn is_media_file(p: &Path) -> bool {
+    const KNOWN: [&str; 24] = [
+        "mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "m4v", "ts", "3gp", "mpg", "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "oga", "mka",
+        "weba", "ac3", "wma", "gif",
+    ];
+    p.extension().is_some_and(|e| KNOWN.contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
+
+/// Imagen de internet a memoria. Con limites: un archivo pequeno puede decir
+/// que mide 60000x60000 y llenar la memoria al abrirlo.
+pub fn decode_image(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(8192), Some(8192), Some(128 << 20));
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    r.limits(limits);
+    r.decode().ok()
+}
+
+const TMP_PREFIX: &str = "liquidcat_";
+
+/// Ruta nueva en la carpeta temporal del sistema (no la crea).
+pub fn temp_path(kind: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    std::env::temp_dir().join(format!("{TMP_PREFIX}{kind}{}_{t}_{n}", std::process::id()))
+}
+
+/// Carpeta que no puede existir ya y que solo ve este usuario (en Linux, /tmp
+/// es de todos).
+pub fn private_dir(p: &Path) -> std::io::Result<()> {
+    #[allow(unused_mut)]
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(p)
+}
+
+/// Lo que quedo de un cierre forzado en mitad de un trabajo. Va en su hilo: la
+/// carpeta temporal puede tener miles de archivos.
+pub fn clean_leftovers() {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+    std::thread::spawn(|| {
+        for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            // "ytreenc_": el nombre que usaban las versiones anteriores.
+            if !name.starts_with(TMP_PREFIX) && !name.starts_with("ytreenc_") {
+                continue;
+            }
+            let Ok(m) = e.metadata() else { continue };
+            if m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|d| d > DAY)) {
+                let _ = if m.is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+            }
+        }
+    });
+}
+
+/// Quita lo que Windows no admite en un nombre de archivo.
 pub fn safe_name(s: &str, fallback: &str) -> String {
     let cleaned: String = s
         .chars()
         .map(|c| if "\\/*?:\"<>|".contains(c) || c.is_control() { '_' } else { c })
         .collect();
-    let cleaned = cleaned.trim().trim_end_matches('.').trim().to_string();
-    if cleaned.is_empty() {
+    let short: String = cleaned.trim().chars().take(120).collect();
+    let name = short.trim_end_matches(['.', ' ']);
+    if name.is_empty() {
         return fallback.to_string();
     }
-    cleaned.chars().take(120).collect()
+    // CON, NUL, COM1... son dispositivos, tambien con extension.
+    let base = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let port = base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) && base.ends_with(|c: char| c.is_ascii_digit());
+    if port || matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return format!("_{name}");
+    }
+    name.to_string()
 }
 
 pub fn unique_path(p: &Path) -> PathBuf {
@@ -191,11 +263,46 @@ pub fn local_offset_secs() -> i64 {
                         return None;
                     }
                     let sign = if s.starts_with('-') { -1 } else { 1 };
-                    let h: i64 = s[1..3].parse().ok()?;
-                    let m: i64 = s[3..5].parse().ok()?;
+                    let h: i64 = s.get(1..3)?.parse().ok()?;
+                    let m: i64 = s.get(3..5)?.parse().ok()?;
                     Some(sign * (h * 3600 + m * 60))
                 })
                 .unwrap_or(0)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names() {
+        assert_eq!(safe_name("a/b:c?", "x"), "a_b_c_");
+        assert_eq!(safe_name(" ... ", "x"), "x");
+        assert_eq!(safe_name("con", "x"), "_con");
+        assert_eq!(safe_name("LPT1.txt", "x"), "_LPT1.txt");
+        assert_eq!(safe_name("Concierto", "x"), "Concierto");
+        // al cortar no puede quedar un espacio o un punto al final
+        assert_eq!(safe_name(&format!("{} bcd", "a".repeat(119)), "x"), "a".repeat(119));
+        assert_eq!(safe_name("..\\..\\evil", "x"), ".._.._evil");
+    }
+
+    #[test]
+    fn links() {
+        assert!(is_web_url("https://youtu.be/abc"));
+        for bad in ["--exec=calc", "file:///c:/a.b", "javascript:a.b", "https://", "https://a b.c", "httpx://a.b", "\\\\host\\a.b"] {
+            assert!(!is_web_url(bad), "{bad}");
+        }
+        assert!(is_media_file(Path::new("C:/a/video.MP4")));
+        assert!(!is_media_file(Path::new("C:/a/video.mp4.exe")));
+    }
+
+    #[test]
+    fn huge_images_are_refused() {
+        // PNG de 60000x60000 con una cabecera valida y nada mas
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        b.extend([0, 0, 0xEA, 0x60, 0, 0, 0xEA, 0x60, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(decode_image(&b).is_none());
     }
 }

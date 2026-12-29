@@ -29,6 +29,9 @@ pub struct Meta {
     pub url: String,
 }
 
+/// Imagen ya reducida: RGBA, ancho y alto. Se comparte sin copiarla.
+pub type Pixels = (Arc<[u8]>, u32, u32);
+
 #[derive(Default)]
 pub struct Formats {
     pub video_ids: Vec<String>,
@@ -36,6 +39,7 @@ pub struct Formats {
     pub video_info: Vec<crate::jobs::FmtInfo>,
     pub audio_info: Vec<crate::jobs::FmtInfo>,
     pub loaded: bool,
+    pub info: Option<Arc<crate::jobs::Info>>,
 }
 
 #[derive(Clone)]
@@ -67,10 +71,13 @@ pub struct Core {
     pub cancel: AtomicBool,
     pub queue: Mutex<Queue>,
     pub formats: Mutex<Formats>,
+    /// Lo que se ve en pantalla (el enlace consultado).
     pub meta: Mutex<Meta>,
+    /// Lo que se esta descargando: puede ser otro video.
+    pub job_meta: Mutex<Meta>,
     pub last_output: Mutex<String>,
     pub last_log: Mutex<String>,
-    pub thumb_cache: Mutex<HashMap<String, (Vec<u8>, u32, u32)>>,
+    pub thumb_cache: Mutex<HashMap<String, Pixels>>,
     pub running: AtomicBool,
 }
 
@@ -159,6 +166,7 @@ impl Core {
             queue: Mutex::new(Queue::default()),
             formats: Mutex::new(Formats::default()),
             meta: Mutex::new(Meta::default()),
+            job_meta: Mutex::new(Meta::default()),
             last_output: Mutex::new(String::new()),
             last_log: Mutex::new(String::new()),
             thumb_cache: Mutex::new(HashMap::new()),
@@ -239,7 +247,7 @@ impl Core {
 
     // ------------------------------------------------------------ historial
     pub fn add_history(&self, path: &std::path::Path, kind: &str, duration: Option<f64>) {
-        let meta = self.meta.lock().unwrap().clone();
+        let meta = self.job_meta.lock().unwrap().clone();
         let entry = HistoryEntry {
             path: path.to_string_lossy().to_string(),
             name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
@@ -269,6 +277,9 @@ impl Core {
     }
 
     pub fn beep(&self, ok: bool) {
+        if cfg!(test) {
+            return;
+        }
         crate::sound::play(if ok { crate::sound::Sound::Done } else { crate::sound::Sound::Error });
     }
 
@@ -295,7 +306,7 @@ impl Core {
         let toast = if ok { 1 } else { 3 };
         // Los trabajos locales no tienen URL de origen: su aviso habla de
         // conversion, no de descarga.
-        let local = self.meta.lock().unwrap().url.is_empty();
+        let local = self.job_meta.lock().unwrap().url.is_empty();
         let toast_key = match (ok, local) {
             (true, false) => "toast_done",
             (false, false) => "toast_stopped",
@@ -345,7 +356,7 @@ impl Core {
 
     // ------------------------------------------------------------ cola (UI)
     pub fn emit_queue(&self) {
-        struct Row { id: i32, title: String, status: i32, output: String, note: String, detail: String, kind: i32, thumb: String, px: Option<(Vec<u8>, u32, u32)> }
+        struct Row { id: i32, title: String, status: i32, output: String, note: String, detail: String, kind: i32, thumb: String, px: Option<Pixels> }
         let (rows, active): (Vec<Row>, i32) = {
             let q = self.queue.lock().unwrap();
             let cache = self.thumb_cache.lock().unwrap();

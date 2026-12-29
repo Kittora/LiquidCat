@@ -125,10 +125,14 @@ pub fn path() -> PathBuf {
 
 impl Config {
     pub fn load() -> Config {
-        let mut cfg: Config = std::fs::read_to_string(path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let mut cfg: Config = match std::fs::read(path()) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
+                // Danado: se guarda aparte antes de que un archivo nuevo lo pise.
+                let _ = std::fs::copy(path(), path().with_extension("json.bak"));
+                Config::default()
+            }),
+            Err(_) => Config::default(),
+        };
         cfg.history.truncate(100);
 
         // Los presets por defecto se siembran una sola vez. El marcador evita
