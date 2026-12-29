@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+members = ["crates/plate"]
 
 [package]
 name = "liquidcat"
@@ -35,6 +36,7 @@ fs2 = "0.4"
 material-colors = "0.4"
 
 [target.'cfg(windows)'.dependencies]
+plate = { path = "crates/plate" }
 rfd = { version = "0.15", default-features = false }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Time", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Media_Audio", "Win32_Devices_DeviceAndDriverInstallation"] }
 # DXGI (detectar la GPU), notificaciones (WinRT) y el acceso directo del menu
@@ -58,6 +60,10 @@ codegen-units = 4
 panic = "abort"
 strip = true
 
+# El cristal del lanzador se pinta por CPU en cada cuadro: siempre a tope.
+[profile.release.package.plate]
+opt-level = 3
+
 # Para probar cambios: cargo build --profile fast (queda en target/fast).
 # Sin optimizar nuestro codigo y recompilando solo lo que cambio. Las
 # dependencias si se optimizan (una sola vez) para que la app vaya fluida.
@@ -72,6 +78,9 @@ strip = "none"
 
 [profile.fast.package."*"]
 opt-level = 2
+
+[profile.fast.package.plate]
+opt-level = 3
 
 [profile.dev]
 debug = false

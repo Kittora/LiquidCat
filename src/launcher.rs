@@ -46,8 +46,8 @@ fn open_full(app: &App) {
 #[cfg(windows)]
 mod bar {
     use super::*;
-    use crate::plate::{self, Desk, Look, Picture, Rect};
     use crate::Pal;
+    use plate::{Canvas, Content, Desk, Growth, Look, Picture, Rect};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::cell::RefCell;
     use std::ffi::c_void;
@@ -62,21 +62,22 @@ mod bar {
     /// Media altura de la barra: capsula, como el buscador de Apple.
     const RADIUS: f32 = 34.0;
     const CARD_MS: f32 = 260.0;
-    const GROW_MS: f32 = 340.0;
-    const FADE_MS: f32 = 150.0;
 
     #[derive(Clone, Copy, PartialEq)]
     enum Step {
         Still,
         /// De barra a tarjeta (o al reves).
         Card,
+        /// Hacia la ventana completa: lo lleva plate::grow en su hilo.
         Grow,
-        Fade,
     }
 
     struct Bar {
-        desk: Desk,
+        desk: Option<Desk>,
+        look: Look,
+        canvas: Canvas,
         plate: plate::Window,
+        growth: Option<Growth>,
         main: *mut c_void,
         rect: Rect,
         from: Rect,
@@ -127,7 +128,7 @@ mod bar {
         let panel = rgb(p.get_bg());
         let hard = brutal.then(|| (rgb(p.get_line_strong()), p.get_border_w().max(1.0), rgb(p.get_hard_panel())));
         let shows = s.get_bg_on() && s.get_pref_tint() && !brutal;
-        let video = if shows { s.get_bg_image().to_rgba8().map(|b| (Picture::from_rgba(b.as_bytes(), b.width() as usize, b.height() as usize), video)) } else { None };
+        let video = if shows && s.get_bg_on() { s.get_bg_image().to_rgba8().map(|b| (Picture::from_rgba(b.as_bytes(), b.width() as usize, b.height() as usize), video)) } else { None };
         let ambient = if brutal { None } else { p.get_ambient().to_rgba8().map(|b| Picture::from_rgba(b.as_bytes(), b.width() as usize, b.height() as usize)) };
         Look { panel, ambient, hard, light: panel.iter().sum::<f32>() > 3.0 * 140.0, radius: RADIUS, scale: app.window().scale_factor(), video }
     }
@@ -139,14 +140,27 @@ mod bar {
 
         /// Placa y ventana juntas en `rect`.
         fn paint(&mut self, app: &App) {
-            let f = plate::draw(&self.desk, &look(app, self.video), self.rect, 0.0);
             let i = self.inset(app);
-            app.set_glass_bg(f.inside(i as usize));
-            self.plate.show(&f, 255);
+            self.glass(app);
+            self.plate.show(&self.canvas);
             let r = self.rect;
             unsafe {
                 SetWindowPos(self.main, std::ptr::null_mut(), r.x.round() as i32 + i, r.y.round() as i32 + i, r.w.round() as i32 - 2 * i, r.h.round() as i32 - 2 * i, SWP_NOZORDER | SWP_NOACTIVATE);
             }
+        }
+
+        /// Pinta la placa y le da a la app el trozo que le queda de fondo.
+        fn glass(&mut self, app: &App) {
+            let Some(desk) = &self.desk else { return };
+            if let Some(v) = &mut self.look.video {
+                v.1 = self.video;
+            }
+            self.canvas.draw(desk, &self.look, self.rect);
+            let i = self.inset(app) as usize;
+            let (w, h) = self.canvas.inside_size(i);
+            let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(w as u32, h as u32);
+            self.canvas.inside(i, buf.make_mut_bytes());
+            app.set_glass_bg(slint::Image::from_rgb8(buf));
         }
 
         fn begin(&mut self, step: Step, to: Rect) {
@@ -156,45 +170,27 @@ mod bar {
             self.since = Instant::now();
         }
 
-        /// Un paso de la animacion. Devuelve true al terminar del todo.
-        fn tick(&mut self, app: &App) -> bool {
-            let ms = self.since.elapsed().as_secs_f32() * 1000.0;
-            let ease = |t: f32| 1.0 - (1.0 - t.min(1.0)).powi(4);
-            let between = |a: Rect, b: Rect, t: f32| Rect { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, w: a.w + (b.w - a.w) * t, h: a.h + (b.h - a.h) * t };
-            match self.step {
-                Step::Still => self.timer.stop(),
-                Step::Card => {
-                    let t = ms / CARD_MS;
-                    self.rect = if t >= 1.0 { self.to } else { between(self.from, self.to, ease(t)) };
-                    self.video = if app.global::<S>().get_bg_on() { ease(t) } else { 0.0 };
-                    self.paint(app);
-                    if t >= 1.0 {
-                        self.step = Step::Still;
-                    }
-                }
-                Step::Grow => {
-                    let t = ms / GROW_MS;
-                    self.rect = if t >= 1.0 { self.to } else { between(self.from, self.to, ease(t)) };
-                    let f = plate::draw(&self.desk, &look(app, self.video), self.rect, ease(t).powi(2).min(1.0));
-                    self.plate.show(&f, 255);
-                    if t >= 1.0 {
-                        // La ventana entra debajo de la placa, que se desvanece.
-                        let r = self.to;
-                        unsafe { SetWindowPos(self.main, std::ptr::null_mut(), r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOZORDER | SWP_NOACTIVATE) };
-                        self.plate.stack(std::ptr::null_mut());
-                        self.step = Step::Fade;
-                        self.since = Instant::now();
-                    }
-                }
-                Step::Fade => {
-                    // Unos milisegundos de margen: la ventana acaba de llegar.
-                    let t = (ms - 30.0) / FADE_MS;
-                    self.plate.fade((255.0 * (1.0 - t.clamp(0.0, 1.0))) as u8);
-                    return t >= 1.0;
-                }
+        /// Un paso de barra a tarjeta (o al reves).
+        fn tick(&mut self, app: &App) {
+            if self.step != Step::Card {
+                return self.timer.stop();
             }
-            false
+            let t = self.since.elapsed().as_secs_f32() * 1000.0 / CARD_MS;
+            let e = plate::spring(t);
+            let (a, b) = (self.from, self.to);
+            self.rect = if t >= 1.0 { b } else { Rect { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e, w: a.w + (b.w - a.w) * e, h: a.h + (b.h - a.h) * e } };
+            self.video = if app.global::<S>().get_bg_on() { e } else { 0.0 };
+            self.paint(app);
+            if t >= 1.0 {
+                self.step = Step::Still;
+            }
         }
+    }
+
+    /// Lo que la app tiene pintado ahora mismo.
+    fn content(app: &App) -> Option<Content> {
+        let b = app.window().take_snapshot().ok()?;
+        Some(Content { px: b.as_bytes().to_vec(), w: b.width() as usize, h: b.height() as usize })
     }
 
     fn animate(app: &App) {
@@ -206,17 +202,60 @@ mod bar {
                     // Fuera del RefCell mientras trabaja: mover la ventana puede
                     // volver a entrar aqui con sus eventos.
                     let Some(mut bar) = BAR.with(|b| b.borrow_mut().take()) else { return };
-                    if bar.tick(&app) {
-                        // Se suelta en el siguiente giro: su temporizador es este.
-                        bar.timer.stop();
-                        slint::Timer::single_shot(Duration::ZERO, move || drop(bar));
-                        app.invoke_grown_done();
-                    } else {
-                        BAR.with(|b| *b.borrow_mut() = Some(bar));
-                    }
+                    bar.tick(&app);
+                    BAR.with(|b| *b.borrow_mut() = Some(bar));
                 });
             }
         });
+    }
+
+    /// Crece hasta la ventana completa. La placa va sola en su hilo; mientras,
+    /// la ventana se prepara fuera de la pantalla y le pasa su imagen.
+    fn grow(app: &App, bar: &mut Bar) {
+        let (Some((pos, size)), Some(desk)) = (full_rect(app), bar.desk.take()) else { return };
+        bar.timer.stop();
+        bar.step = Step::Grow;
+        let to = Rect { x: pos.x as f32, y: pos.y as f32, w: size.width as f32, h: size.height as f32 };
+        let weak = app.as_weak();
+        let arrived = move || {
+            let _ = weak.upgrade_in_event_loop(move |app| finish(&app, to));
+        };
+        bar.growth = Some(plate::grow(desk, bar.look.clone(), bar.rect, to, content(app), bar.inset(app) as f32, arrived));
+        bar.plate.hide();
+        unsafe { SetWindowPos(bar.main, std::ptr::null_mut(), -20_000, -20_000, to.w as i32, to.h as i32, SWP_NOZORDER | SWP_NOACTIVATE) };
+        app.set_grown(true);
+        frame(bar.main, true);
+        let (weak, tries) = (app.as_weak(), std::cell::Cell::new(0));
+        bar.timer.start(slint::TimerMode::Repeated, Duration::from_millis(4), move || {
+            let Some(app) = weak.upgrade() else { return };
+            tries.set(tries.get() + 1);
+            // Hasta que la ventana conozca su tamano nuevo no hay nada que copiar.
+            let ready = app.window().size() == slint::PhysicalSize::new(to.w as u32, to.h as u32);
+            if !ready && tries.get() < 60 {
+                return;
+            }
+            let shot = if ready { content(&app) } else { None };
+            BAR.with(|b| {
+                if let Some(bar) = b.borrow().as_ref() {
+                    bar.timer.stop();
+                    if let Some(g) = &bar.growth {
+                        g.content(shot);
+                    }
+                }
+            });
+        });
+    }
+
+    /// La placa llego: la ventana ocupa su sitio debajo de ella.
+    fn finish(app: &App, r: Rect) {
+        let Some(bar) = BAR.with(|b| b.borrow_mut().take()) else { return };
+        bar.timer.stop();
+        unsafe { SetWindowPos(bar.main, std::ptr::null_mut(), r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOZORDER | SWP_NOACTIVATE) };
+        app.window().request_redraw();
+        if let Some(g) = &bar.growth {
+            g.placed();
+        }
+        app.invoke_grown_done();
     }
 
     fn centered(app: &App, around: (f32, f32), h: f32) -> Rect {
@@ -228,7 +267,10 @@ mod bar {
     /// Muestra la barra. Devuelve false si aun no existe la ventana.
     pub fn open(app: &App) -> bool {
         let (Some(main), Some((pos, size))) = (hwnd(app), full_rect(app)) else { return false };
-        let (Some(desk), Some(plate)) = (DESK.with(|d| d.borrow_mut().take()), plate::Window::new()) else {
+        let k = app.window().scale_factor();
+        // La placa mas grande que hara falta antes de crecer: la tarjeta.
+        let canvas = Canvas::new(app.get_bar_w() * k, app.get_card_h() * k, k);
+        let (Some(desk), Some(plate), Some(canvas)) = (DESK.with(|d| d.borrow_mut().take()), plate::Window::new(), canvas) else {
             // Sin escritorio que mostrar no hay cristal: ventana completa.
             app.global::<S>().set_launch(2);
             open_full(app);
@@ -237,11 +279,11 @@ mod bar {
         frame(main, false);
         let mid = (pos.x as f32 + size.width as f32 / 2.0, pos.y as f32 + size.height as f32 / 2.0);
         let rect = centered(app, mid, app.get_bar_h());
-        let mut bar = Bar { desk, plate, main, rect, from: rect, to: rect, step: Step::Still, since: Instant::now(), video: 0.0, timer: slint::Timer::default() };
+        let mut bar = Bar { desk: Some(desk), look: look(app, 0.0), canvas, plate, growth: None, main, rect, from: rect, to: rect, step: Step::Still, since: Instant::now(), video: 0.0, timer: slint::Timer::default() };
         let i = bar.inset(app);
         // Primero toma su tamano fuera de la pantalla; entra ya dibujada.
         unsafe { SetWindowPos(main, std::ptr::null_mut(), 0, 0, rect.w as i32 - 2 * i, rect.h as i32 - 2 * i, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
-        app.set_glass_bg(plate::draw(&bar.desk, &look(app, 0.0), rect, 0.0).inside(i as usize));
+        bar.glass(app);
         let w = app.as_weak();
         slint::Timer::single_shot(Duration::from_millis(50), move || {
             if let Some(a) = w.upgrade() {
@@ -259,24 +301,21 @@ mod bar {
     pub fn changed(app: &App) {
         let full = app.global::<S>().get_launch() == 2;
         let Some(mut bar) = BAR.with(|b| b.borrow_mut().take()) else { return };
-        if !matches!(bar.step, Step::Grow | Step::Fade) {
-            if full {
-                if let Some((pos, size)) = full_rect(app) {
-                    app.set_grown(true);
-                    bar.begin(Step::Grow, Rect { x: pos.x as f32, y: pos.y as f32, w: size.width as f32, h: size.height as f32 });
-                    // La ventana se prepara fuera de la pantalla mientras la
-                    // placa crece hasta su sitio.
-                    unsafe { SetWindowPos(bar.main, std::ptr::null_mut(), -20_000, -20_000, size.width as i32, size.height as i32, SWP_NOZORDER | SWP_NOACTIVATE) };
-                    frame(bar.main, true);
-                }
-            } else {
-                let mid = (bar.rect.x + bar.rect.w / 2.0, bar.rect.y + bar.rect.h / 2.0);
-                let to = centered(app, mid, app.get_bar_h());
-                bar.begin(Step::Card, to);
-            }
+        if bar.step == Step::Grow {
+            BAR.with(|b| *b.borrow_mut() = Some(bar));
+            return;
         }
-        BAR.with(|b| *b.borrow_mut() = Some(bar));
-        animate(app);
+        bar.look = look(app, bar.video);
+        if full {
+            grow(app, &mut bar);
+            BAR.with(|b| *b.borrow_mut() = Some(bar));
+        } else {
+            let mid = (bar.rect.x + bar.rect.w / 2.0, bar.rect.y + bar.rect.h / 2.0);
+            let to = centered(app, mid, app.get_bar_h());
+            bar.begin(Step::Card, to);
+            BAR.with(|b| *b.borrow_mut() = Some(bar));
+            animate(app);
+        }
     }
 
     /// El usuario arrastro la barra: la placa la sigue y muestra lo que hay

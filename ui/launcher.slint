@@ -1,7 +1,7 @@
 import { Pal, Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { S } from "state.slint";
-import { Icon } from "widgets.slint";
+import { Appear, Icon } from "widgets.slint";
 
 // Barra para pegar el enlace y, con el video ya leido, las acciones rapidas.
 
@@ -27,12 +27,13 @@ component Action inherits Rectangle {
     in property <string> note;
     in property <string> keys;
     in property <color> tint;
-    in property <bool> main;
+    in property <int> idx;
+    in-out property <int> sel;
     callback clicked();
     height: 48px;
     // concentrico con la esquina de la placa
     border-radius: Pal.brutal ? 0px : 20px;
-    background: ta.has-hover ? Pal.text.with-alpha(0.13) : root.main ? Pal.text.with-alpha(0.08) : transparent;
+    background: root.sel == root.idx ? Pal.text.with-alpha(ta.pressed ? 0.17 : 0.12) : transparent;
     animate background { duration: 120ms; }
     HorizontalLayout {
         padding-left: 14px;
@@ -43,7 +44,13 @@ component Action inherits Rectangle {
         Text { text: root.note; color: Pal.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
         Keys { text: root.keys; }
     }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        // El raton y las flechas mueven la misma seleccion.
+        moved => { root.sel = root.idx; }
+        changed has-hover => { if (self.has-hover) { root.sel = root.idx; } }
+        clicked => { root.clicked(); }
+    }
 }
 
 export component Launcher inherits Rectangle {
@@ -52,6 +59,8 @@ export component Launcher inherits Rectangle {
     out property <length> card-h: S.launch-job ? 244px : 352px;
     property <[string]> names: ["", "4K", "1440p", "1080p", "720p", "480p", "H.264"];
     public function focus-input() { ti.focus(); }
+    property <int> sel;
+    function run(i: int) { if (i == 3) { S.launch = 2; } else { S.quick(i); } }
 
     // El cristal, el canto y la sombra los pone la placa (src/plate.rs).
 
@@ -85,14 +94,19 @@ export component Launcher inherits Rectangle {
                     selection-foreground-color: Pal.text;
                     edited => {
                         S.launch-job = false;
+                        root.sel = 0;
                         S.has-preview = false;
                         S.url-edited(self.text);
                     }
                     accepted => {
-                        if (S.has-preview && !S.launch-job) { S.quick(0); } else if (!S.has-preview && self.text != "") { S.fetch-formats(); }
+                        if (S.has-preview && !S.launch-job) { root.run(root.sel); } else if (!S.has-preview && self.text != "") { S.fetch-formats(); }
                     }
                     key-pressed(e) => {
                         if (e.text == Key.Tab) { S.launch = 2; return accept; }
+                        if (S.has-preview && !S.launch-job) {
+                            if (e.text == Key.DownArrow) { root.sel = Math.mod(root.sel + 1, 4); return accept; }
+                            if (e.text == Key.UpArrow) { root.sel = Math.mod(root.sel + 3, 4); return accept; }
+                        }
                         if (e.text == Key.Escape) {
                             if (S.url != "") { S.launch-job = false; S.clear-url(); } else if (S.busy) { S.launch = 2; } else { S.win-close(); }
                             return accept;
@@ -116,11 +130,30 @@ export component Launcher inherits Rectangle {
             if S.fetching: Icon { name: "spinner"; spin: true; size: 20px; tint: Pal.accent; }
             if !S.fetching && S.has-preview: Icon { name: "check"; size: 20px; tint: Pal.success; }
             if !S.fetching && S.url == "": Keys { text: "Ctrl + V"; }
+            // Directo a la ventana completa.
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Rectangle {
+                    width: 72px;
+                    height: 34px;
+                    border-radius: Pal.brutal ? 0px : 12px;
+                    background: Pal.text.with-alpha(full.has-hover ? 0.16 : 0.08);
+                    animate background { duration: 120ms; }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        Icon { name: "expand"; size: 16px; tint: Pal.accent; }
+                        Text { text: "Tab"; color: Pal.muted; font-size: 11.5px; vertical-alignment: center; }
+                    }
+                    full := TouchArea { mouse-cursor: pointer; clicked => { S.launch = 2; } }
+                }
+            }
         }
     }
 
     // ---- video y acciones
-    if S.has-preview: Rectangle {
+    if S.has-preview: Appear {
         x: 0px;
         y: root.bar-h;
         height: root.card-h - root.bar-h;
@@ -152,7 +185,8 @@ export component Launcher inherits Rectangle {
             }
             if !S.launch-job: VerticalLayout {
                 Action {
-                    main: true;
+                    idx: 0;
+                    sel <=> root.sel;
                     icon: "download";
                     tint: Pal.c-layers;
                     text: T.dl-title + (S.quality-idx > 0 ? " " + root.names[S.quality-idx] : "");
@@ -160,9 +194,9 @@ export component Launcher inherits Rectangle {
                     keys: "Enter";
                     clicked => { S.quick(0); }
                 }
-                Action { icon: "music"; tint: Pal.success; text: T.quick-audio; keys: "Ctrl + M"; clicked => { S.quick(1); } }
-                Action { icon: "refresh"; tint: Pal.c-sliders; text: T.go-both; keys: "Ctrl + R"; clicked => { S.quick(2); } }
-                Action { icon: "expand"; tint: Pal.accent; text: T.quick-all; keys: "Tab"; clicked => { S.launch = 2; } }
+                Action { idx: 1; sel <=> root.sel; icon: "music"; tint: Pal.success; text: T.quick-audio; keys: "Ctrl + M"; clicked => { S.quick(1); } }
+                Action { idx: 2; sel <=> root.sel; icon: "refresh"; tint: Pal.c-sliders; text: T.go-both; keys: "Ctrl + R"; clicked => { S.quick(2); } }
+                Action { idx: 3; sel <=> root.sel; icon: "expand"; tint: Pal.accent; text: T.quick-all; keys: "Tab"; clicked => { S.launch = 2; } }
             }
             // Descarga pedida desde aqui: progreso y salida a la ventana.
             if S.launch-job: VerticalLayout {

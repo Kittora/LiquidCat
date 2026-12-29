@@ -1,0 +1,507 @@
+import { Pal, Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { S } from "state.slint";
+import { Appear, Icon, Glass, Btn, LinkBtn, Select, Switch, VScroll } from "widgets.slint";
+
+// Ajustes, Wiki y Creditos: una sola hoja con la navegacion a la izquierda.
+
+// Hoja de cristal: opaca, para que no se lea lo de detras, pero con el mismo
+// fondo difuminado de la ventana bajo el vidrio.
+export component Sheet inherits Rectangle {
+    background: Pal.brutal ? Pal.panel : transparent;
+    border-width: Pal.brutal ? Pal.border-w : 0px;
+    border-color: Pal.line-strong;
+    Rectangle {
+        visible: !Pal.brutal;
+        border-radius: Pal.radius * 1.15;
+        clip: true;
+        background: Pal.bg;
+        Image { width: 100%; height: 100%; source: Pal.ambient; image-fit: fill; opacity: S.pref-tint ? 0.55 : 0.2; }
+        Image { width: 100%; height: 100%; source: S.bg-image; image-fit: fill; visible: S.bg-on && S.pref-tint; opacity: 0.5; }
+    }
+    Glass { }
+    if Pal.brutal: Rectangle { x: parent.width; y: 6px; width: 6px; height: parent.height; background: Pal.hard-panel; }
+    if Pal.brutal: Rectangle { x: 6px; y: parent.height; width: parent.width - 6px; height: 6px; background: Pal.hard-panel; }
+    @children
+}
+
+export component Box inherits Rectangle {
+    background: Pal.brutal ? Pal.input : Pal.text.with-alpha(0.055);
+    border-radius: Pal.brutal ? 0px : 18px;
+    border-width: Pal.brutal ? 2px : 0px;
+    border-color: Pal.line;
+}
+
+// Icono sobre una ficha de color.
+component Chip inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint;
+    in property <length> size: 26px;
+    width: root.size;
+    height: root.size;
+    border-radius: Pal.brutal ? 0px : root.size * 0.31;
+    background: @linear-gradient(160deg, root.tint.brighter(12%) 0%, root.tint.darker(14%) 100%);
+    Icon {
+        name: root.icon;
+        size: root.size * 0.6;
+        width: self.size;
+        height: self.size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        tint: #11111b;
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <color> tint;
+    in property <int> page;
+    property <bool> on: S.page == root.page;
+    height: 38px;
+    border-radius: Pal.brutal ? 0px : 13px;
+    background: root.on ? Pal.text.with-alpha(0.13) : ta.has-hover ? Pal.text.with-alpha(0.06) : transparent;
+    animate background { duration: 140ms; }
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 10px;
+        spacing: 11px;
+        VerticalLayout { alignment: center; Chip { icon: root.icon; tint: root.tint; size: 25px; } }
+        Text { text: root.text; color: root.on ? Pal.text : Pal.text.with-alpha(0.78); font-size: 13px; font-weight: root.on ? 700 : 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { S.page = root.page; } }
+}
+
+component Group inherits Box {
+    VerticalLayout { @children }
+}
+
+// Fila de un grupo: titulo y nota a la izquierda, control a la derecha.
+component Item inherits Rectangle {
+    in property <string> text;
+    in property <string> note;
+    in property <bool> last;
+    min-height: root.note == "" ? 48px : 62px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 14px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.text; color: Pal.text; font-size: 13.5px; min-height: 21px; overflow: elide; }
+            if root.note != "": Text { text: root.note; color: Pal.muted; font-size: 11.5px; min-height: 18px; overflow: elide; }
+        }
+        VerticalLayout { alignment: center; HorizontalLayout { spacing: 8px; @children } }
+    }
+    if !root.last: Rectangle { x: 16px; y: parent.height - 1px; width: parent.width - 16px; height: 1px; background: Pal.text.with-alpha(0.075); }
+}
+
+component SwitchItem inherits Item {
+    in-out property <bool> checked;
+    callback toggled();
+    Switch { checked: root.checked; toggled => { root.checked = !root.checked; root.toggled(); } }
+}
+
+component Label inherits Text {
+    color: Pal.muted;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+// Fila que abre una web.
+component WebItem inherits Rectangle {
+    in property <string> text;
+    in property <string> note;
+    in property <string> side;
+    in property <string> url;
+    in property <bool> last;
+    background: ta.has-hover ? Pal.text.with-alpha(0.05) : transparent;
+    border-radius: Pal.brutal ? 0px : 18px;
+    animate background { duration: 120ms; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { S.open-link(root.url); } }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.text; color: Pal.text; font-size: 13.5px; font-weight: 700; }
+            Text { text: root.note; color: Pal.muted; font-size: 12px; wrap: word-wrap; }
+        }
+        Text { text: root.side; color: Pal.muted; font-size: 11.5px; vertical-alignment: center; }
+        VerticalLayout { alignment: center; Icon { name: "link"; size: 15px; tint: ta.has-hover ? Pal.accent : Pal.muted; } }
+    }
+    if !root.last: Rectangle { x: 16px; y: parent.height - 1px; width: parent.width - 16px; height: 1px; background: Pal.text.with-alpha(0.075); }
+}
+
+// Tema de la wiki: al pulsarlo se despliega (y se cierra el que hubiera).
+component Topic inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <string> body;
+    in property <int> idx;
+    in property <color> tint;
+    in property <bool> last;
+    property <bool> open: S.wiki-open == root.idx;
+    height: 50px + (root.open ? txt.preferred-height + 18px : 0px);
+    animate height { duration: 220ms; easing: ease-in-out; }
+    clip: true;
+    HorizontalLayout {
+        y: 0px;
+        height: 50px;
+        padding-left: 13px;
+        padding-right: 16px;
+        spacing: 12px;
+        VerticalLayout { alignment: center; Chip { icon: root.icon; tint: root.tint; } }
+        Text { text: root.text; color: Pal.text; font-size: 13.5px; font-weight: root.open ? 700 : 500; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        VerticalLayout { alignment: center; Icon { name: root.open ? "minus" : "chevron-down"; size: 16px; tint: ta.has-hover ? Pal.text : Pal.muted; } }
+    }
+    txt := Text {
+        x: 51px;
+        y: 48px;
+        width: parent.width - 51px - 40px;
+        text: root.body;
+        color: Pal.text.with-alpha(0.76);
+        font-size: 13px;
+        wrap: word-wrap;
+        opacity: root.open ? 1 : 0;
+        animate opacity { duration: 200ms; }
+    }
+    if !root.last: Rectangle { x: 51px; y: parent.height - 1px; width: parent.width - 51px; height: 1px; background: Pal.text.with-alpha(0.075); }
+    ta := TouchArea { y: 0px; height: 50px; mouse-cursor: pointer; clicked => { S.wiki-open = root.open ? -1 : root.idx; } }
+}
+
+component Author inherits Rectangle {
+    in property <image> avatar;
+    in property <string> name;
+    in property <string> user;
+    in property <string> role;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    background: Pal.brutal ? Pal.input : Pal.text.with-alpha(ta.has-hover ? 0.09 : 0.055);
+    border-radius: Pal.brutal ? 0px : 18px;
+    animate background { duration: 120ms; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { S.open-link("https://github.com/" + root.user); } }
+    VerticalLayout {
+        padding: 18px;
+        spacing: 3px;
+        alignment: start;
+        HorizontalLayout {
+            alignment: center;
+            padding-bottom: 8px;
+            Rectangle {
+                width: 72px;
+                height: 72px;
+                border-radius: Pal.brutal ? 0px : 36px;
+                clip: true;
+                Image { width: 100%; height: 100%; source: root.avatar; image-fit: cover; }
+            }
+        }
+        Text { text: root.name; color: Pal.text; font-size: 16px; font-weight: 700; horizontal-alignment: center; }
+        Text { text: "@" + root.user; color: Pal.accent; font-size: 12px; horizontal-alignment: center; }
+        Text { text: root.role; color: Pal.muted; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; }
+    }
+}
+
+// Miniatura de la app con los colores de un tema.
+component ThemeTile inherits Rectangle {
+    in property <color> base;
+    in property <color> a;
+    in property <color> b;
+    in property <string> name;
+    in property <bool> on;
+    callback clicked();
+    height: 98px;
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        height: 72px;
+        border-radius: Pal.brutal ? 0px : 17px;
+        border-width: root.on ? 2.5px : ta.has-hover ? 2px : 0px;
+        border-color: root.on ? Pal.accent : Pal.text.with-alpha(0.35);
+        Rectangle {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            border-radius: Pal.brutal ? 0px : 13px;
+            clip: true;
+            background: root.base;
+            Rectangle { background: @radial-gradient(circle, root.a.with-alpha(0.30) 0%, transparent 70%); x: -parent.width * 0.45; y: -parent.height * 0.6; width: parent.width * 1.1; height: parent.height * 1.7; }
+            Rectangle { background: @radial-gradient(circle, root.b.with-alpha(0.26) 0%, transparent 70%); x: parent.width * 0.4; y: -parent.height * 0.1; width: parent.width * 1.1; height: parent.height * 1.7; }
+            Rectangle { x: 9px; y: 9px; width: parent.width * 0.54; height: 8px; border-radius: Pal.brutal ? 0px : 4px; background: root.a.with-alpha(0.42); }
+            Rectangle { x: 9px; y: 22px; width: parent.width * 0.54; height: parent.height - 31px; border-radius: Pal.brutal ? 0px : 6px; background: root.a.with-alpha(0.20); }
+            Rectangle { x: parent.width * 0.54 + 15px; y: 9px; width: parent.width * 0.46 - 24px; height: parent.height - 32px; border-radius: Pal.brutal ? 0px : 6px; background: root.b.with-alpha(0.24); }
+            Rectangle { x: parent.width * 0.54 + 15px; y: parent.height - 18px; width: parent.width * 0.46 - 24px; height: 9px; border-radius: Pal.brutal ? 0px : 4.5px; background: root.b; }
+        }
+    }
+    Text { y: 75px; width: 100%; height: 20px; text: root.name; color: root.on ? Pal.accent : Pal.text; font-size: 12px; font-weight: root.on ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Page inherits Appear {
+    VScroll {
+        rail: 24px;
+        VerticalLayout {
+            padding-bottom: 24px;
+            spacing: 14px;
+            @children
+        }
+    }
+}
+
+export component Hub inherits Appear {
+    background: #03081099;
+    property <[string]> titles: [T.set-theme, T.set-prefs, T.nav-deps, T.about-title, T.wiki-title, T.credit-title];
+    // Cierra solo si el clic cae fuera de la hoja.
+    TouchArea {
+        clicked => {
+            if (self.mouse-x < sheet.x || self.mouse-x > sheet.x + sheet.width || self.mouse-y < sheet.y || self.mouse-y > sheet.y + sheet.height) { S.modal = 0; }
+        }
+    }
+    sheet := Sheet {
+        width: Math.min(960px, root.width - 48px);
+        height: Math.min(660px, root.height - 48px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+
+        // ---- navegacion
+        nav := Rectangle {
+            x: 10px;
+            y: 10px;
+            width: 212px;
+            height: parent.height - 20px;
+            border-radius: Pal.brutal ? 0px : Pal.radius * 1.15 - 6px;
+            background: Pal.brutal ? Pal.input : Pal.bg.with-alpha(0.34);
+            border-width: 1px;
+            border-color: Pal.brutal ? Pal.line : Pal.text.with-alpha(0.07);
+            VerticalLayout {
+                padding: 10px;
+                spacing: 3px;
+                HorizontalLayout {
+                    height: 60px;
+                    padding-left: 5px;
+                    padding-bottom: 12px;
+                    spacing: 11px;
+                    VerticalLayout { alignment: center; Image { width: 40px; height: 40px; source: S.logo; image-fit: contain; } }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: "LiquidCat"; color: Pal.text; font-size: 15px; font-weight: 700; }
+                        Text { text: S.app-version; color: Pal.muted; font-size: 11.5px; }
+                    }
+                }
+                NavItem { page: 0; icon: "palette"; text: T.set-theme; tint: Pal.c-preview; }
+                NavItem { page: 1; icon: "sliders"; text: T.set-prefs; tint: Pal.c-sliders; }
+                NavItem { page: 2; icon: "hard-drive"; text: T.nav-deps; tint: Pal.c-file; }
+                NavItem { page: 3; icon: "info"; text: T.about-title; tint: Pal.c-layers; }
+                Rectangle { height: 14px; }
+                NavItem { page: 4; icon: "book"; text: T.btn-wiki; tint: Pal.c-terminal; }
+                NavItem { page: 5; icon: "star"; text: T.credit-title; tint: Pal.c-folder; }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    height: 30px;
+                    alignment: center;
+                    spacing: 18px;
+                    LinkBtn { icon: "github"; text: T.credit-btn-repo; tint: Pal.muted; clicked => { S.open-link("https://github.com/Kittora/LiquidCat"); } }
+                }
+            }
+        }
+
+        // ---- pagina
+        Text { x: 246px; y: 16px; height: 42px; width: parent.width - 246px - 70px; text: root.titles[S.page]; color: Pal.text; font-size: 23px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+        Btn { x: parent.width - self.width - 18px; y: 20px; width: 34px; height: 34px; icon-only: true; icon: "x"; clicked => { S.modal = 0; } }
+        body := Rectangle {
+            x: 246px;
+            y: 70px;
+            width: parent.width - 246px;
+            height: parent.height - 70px - 6px;
+
+            if S.page == 0: Page {
+                Rectangle {
+                    property <length> cw: (self.width - 48px) / 5;
+                    height: 106px * 3;
+                    for th[i] in S.themes: ThemeTile {
+                        x: mod(i, 5) * (parent.cw + 12px);
+                        y: floor(i / 5) * 106px;
+                        width: parent.cw;
+                        base: th.c1;
+                        a: th.c2;
+                        b: th.c3;
+                        name: th.name;
+                        on: S.theme == th.id;
+                        clicked => { S.set-theme(th.id); }
+                    }
+                }
+                Group {
+                    SwitchItem { text: T.pref-tint; checked <=> S.pref-tint; toggled => { S.prefs-changed(); } }
+                    // Al cambiarla se vuelve a aplicar el tema actual (y se guarda).
+                    SwitchItem { last: true; text: T.pref-sysaccent; note: T.pref-sysaccent-hint; checked <=> S.pref-sysaccent; toggled => { S.set-theme(S.theme); } }
+                }
+            }
+
+            if S.page == 1: Page {
+                Group {
+                    Item {
+                        text: T.set-lang-label;
+                        last: !S.can-launch;
+                        Select { select-id: 17; width: 210px; h: Theme.control-h; options: S.lang-names; current <=> S.lang-idx; selected(i) => { S.set-lang(S.lang-codes[i]); } }
+                    }
+                    if S.can-launch: SwitchItem { last: true; text: T.pref-launcher; checked <=> S.pref-launcher; toggled => { S.prefs-changed(); } }
+                }
+                Group {
+                    SwitchItem { text: T.pref-notify; checked <=> S.pref-notify; toggled => { S.prefs-changed(); } }
+                    SwitchItem { text: T.pref-open; checked <=> S.pref-open; toggled => { S.prefs-changed(); } }
+                    SwitchItem { last: true; text: T.pref-remember; checked <=> S.pref-remember; toggled => { S.prefs-changed(); } }
+                }
+                Group {
+                    SwitchItem { text: T.pref-autoupd; checked <=> S.pref-autoupd; toggled => { S.prefs-changed(); } }
+                    Item {
+                        last: true;
+                        text: T.adv-cookies;
+                        Select {
+                            select-id: 16;
+                            width: 210px;
+                            h: Theme.control-h;
+                            options: [T.adv-cookies-none, "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi", T.adv-cookies-file];
+                            current <=> S.pref-cookies-idx;
+                            selected(i) => { S.cookies-idx = i; S.prefs-changed(); S.test-cookies(); }
+                        }
+                    }
+                }
+            }
+
+            if S.page == 2: Page {
+                Text { text: T.set-deps-hint; color: Pal.muted; font-size: 12.5px; wrap: word-wrap; }
+                for d in S.deps: Box { VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 13px;
+                        VerticalLayout { alignment: center; Chip { size: 38px; icon: d.installed ? "check" : "download"; tint: d.installed ? Pal.success : Pal.warning; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: d.name; color: Pal.text; font-size: 15px; font-weight: 700; min-height: 23px; overflow: elide; }
+                            Text { text: (d.installed ? T.dep-installed : T.dep-missing) + (d.version == "" ? "" : ", " + d.version); color: d.installed ? Pal.success : Pal.warning; font-size: 12px; min-height: 19px; overflow: elide; }
+                        }
+                        VerticalLayout { alignment: center; HorizontalLayout {
+                            spacing: 8px;
+                            if d.installed: Btn { text: T.dep-reinstall; enabled: !S.dep-busy; clicked => { S.dep-action(d.key, "reinstall"); } }
+                            Btn { kind: "primary"; text: d.installed ? T.dep-update : T.dep-install; enabled: !S.dep-busy; clicked => { S.dep-action(d.key, d.installed ? "update" : "install"); } }
+                        } }
+                    }
+                    if d.path != "": Rectangle {
+                        height: 32px;
+                        border-radius: Pal.brutal ? 0px : 11px;
+                        background: Pal.input.with-alpha(0.5);
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 9px;
+                            Icon { name: "folder"; size: 14px; tint: Pal.muted; }
+                            Text { text: d.path; color: Pal.muted; font-size: 11.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        }
+                    }
+                } }
+            }
+
+            if S.page == 3: Page {
+                Box { VerticalLayout {
+                    padding: 30px;
+                    spacing: 6px;
+                    HorizontalLayout { alignment: center; Image { width: 116px; height: 116px; source: S.logo; image-fit: contain; } }
+                    Text { text: "LiquidCat"; color: Pal.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 7px;
+                        Icon {
+                            size: 15px;
+                            name: S.update-state == 1 ? "spinner" : S.update-state == 2 ? "check" : S.update-state == 3 ? "download" : S.update-state == 4 ? "warning" : "info";
+                            spin: S.update-state == 1;
+                            tint: S.update-state == 2 ? Pal.success : S.update-state == 3 ? Pal.accent : S.update-state == 4 ? Pal.warning : Pal.muted;
+                        }
+                        Text {
+                            text: S.update-state == 1 ? T.about-checking
+                                : S.update-state == 2 ? T.about-uptodate + " (" + S.app-version + ")"
+                                : S.update-state == 3 ? T.about-new + " " + S.update-version
+                                : S.update-state == 4 ? T.about-error
+                                : S.app-version;
+                            color: S.update-state == 3 ? Pal.accent : Pal.muted;
+                            font-size: 13px;
+                            min-height: 21px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        padding-top: 14px;
+                        if S.update-state == 3: Btn { kind: "primary"; icon: "download"; text: T.about-get; clicked => { S.open-link(S.update-url); } }
+                        Btn { icon: "refresh"; text: T.about-check; enabled: S.update-state != 1; clicked => { S.check-updates(); } }
+                    }
+                } }
+                Group {
+                    WebItem { text: T.about-notes; note: "github.com/Kittora/LiquidCat"; url: "https://github.com/Kittora/LiquidCat/releases/tag/v" + S.app-version; }
+                    WebItem { last: true; text: T.credit-btn-repo; note: T.credit-license + ": GPL-3.0"; url: "https://github.com/Kittora/LiquidCat"; }
+                }
+                HorizontalLayout { alignment: center; LinkBtn { icon: "discord"; text: T.credit-btn-discord; tint: Pal.muted; clicked => { S.soon("discord"); } } }
+            }
+
+            if S.page == 4: Page {
+                Text { text: T.wiki-intro; color: Pal.text.with-alpha(0.76); font-size: 13px; wrap: word-wrap; }
+                Group {
+                    Topic { idx: 0; icon: "link"; tint: Pal.c-layers; text: T.wiki-h-quick; body: T.wiki-p-quick; }
+                    Topic { idx: 1; icon: "download"; tint: Pal.c-layers; text: T.wiki-h-output; body: T.wiki-p-output; }
+                    Topic { idx: 2; icon: "layers"; tint: Pal.c-layers; text: T.wiki-h-formats; body: T.wiki-p-formats; }
+                    Topic { idx: 3; icon: "sliders"; tint: Pal.c-sliders; text: T.wiki-h-encode; body: T.wiki-p-encode; }
+                    Topic { idx: 4; last: true; icon: "list-plus"; tint: Pal.c-sliders; text: T.wiki-h-presets; body: T.wiki-p-presets; }
+                }
+                Group {
+                    Topic { idx: 5; icon: "settings"; tint: Pal.accent; text: T.wiki-h-advanced; body: T.wiki-p-advanced; }
+                    Topic { idx: 6; last: true; icon: "file-video"; tint: Pal.c-file; text: T.wiki-h-local; body: T.wiki-p-local; }
+                }
+                Group {
+                    Topic { idx: 7; icon: "check"; tint: Pal.c-terminal; text: T.wiki-h-queue; body: T.wiki-p-queue; }
+                    Topic { idx: 8; icon: "hard-drive"; tint: Pal.c-terminal; text: T.wiki-h-history; body: T.wiki-p-history; }
+                    Topic { idx: 9; last: true; icon: "folder"; tint: Pal.c-folder; text: T.wiki-h-dest; body: T.wiki-p-dest; }
+                }
+                Group {
+                    Topic { idx: 10; icon: "palette"; tint: Pal.c-preview; text: T.wiki-h-settings; body: T.wiki-p-settings; }
+                    Topic { idx: 11; last: true; icon: "globe"; tint: Pal.c-search; text: T.wiki-h-lang; body: T.wiki-p-lang; }
+                }
+            }
+
+            if S.page == 5: Page {
+                HorizontalLayout {
+                    spacing: 14px;
+                    Author { avatar: @image-url("../assets/credits/xjuanfxx.png"); name: "JuanFX"; user: "xjuanfxx"; role: T.credit-main-role; }
+                    Author { avatar: @image-url("../assets/credits/notTao.png"); name: "Adaki"; user: "notTao"; role: T.credit-helper-role; }
+                }
+                Label { text: T.credit-cat-software; }
+                Group {
+                    WebItem { text: "yt-dlp"; note: T.credit-section-ytdlp-desc; side: "Unlicense"; url: "https://github.com/yt-dlp/yt-dlp"; }
+                    WebItem { text: "FFmpeg"; note: T.credit-section-ffmpeg-desc; side: "GPL v3"; url: "https://www.gyan.dev/ffmpeg/builds/"; }
+                    WebItem { text: "Slint"; note: T.credit-slint-desc; side: "GPL-3.0"; url: "https://slint.dev"; }
+                    WebItem { text: "Skia"; note: T.credit-skia-desc; side: "BSD-3-Clause"; url: "https://skia.org"; }
+                    WebItem { last: true; text: "Poppins"; note: "Indian Type Foundry"; side: "SIL OFL 1.1"; url: "https://fonts.google.com/specimen/Poppins"; }
+                }
+                Label { text: T.credit-cat-themes; }
+                Group {
+                    WebItem { text: "Catppuccin"; note: T.credit-catppuccin-desc; side: "MIT"; url: "https://catppuccin.com"; }
+                    WebItem { text: "Dracula"; note: T.credit-dracula-desc; side: "MIT"; url: "https://github.com/dracula/dracula-theme"; }
+                    WebItem { text: "Nord"; note: T.credit-nord-desc; side: "MIT"; url: "https://nordtheme.com"; }
+                    WebItem { text: "Tokyo Night"; note: T.credit-tokyo-desc; side: "MIT"; url: "https://github.com/enkia/tokyo-night-vscode-theme"; }
+                    WebItem { text: "Gruvbox"; note: T.credit-gruv-desc; side: "MIT"; url: "https://github.com/morhetz/gruvbox"; }
+                    WebItem { text: "Fluent"; note: T.credit-fluent-desc; side: "Microsoft"; url: "https://microsoft.com/design/fluent"; }
+                    WebItem { last: true; text: "Material"; note: T.credit-material-desc; side: "Apache 2.0"; url: "https://m3.material.io"; }
+                }
+                Text { text: T.credit-note; color: Pal.muted; font-size: 12px; wrap: word-wrap; }
+            }
+        }
+    }
+}

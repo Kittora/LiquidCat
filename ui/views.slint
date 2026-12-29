@@ -66,6 +66,22 @@ component QualityRow inherits Rectangle {
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+component PresetRow inherits Rectangle {
+    in property <string> name;
+    callback clicked();
+    border-radius: Pal.radius-sm;
+    background: ta.has-hover ? Pal.c-sliders.with-alpha(0.14) : transparent;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 11px;
+        Icon { name: "sliders"; size: 15px; tint: ta.has-hover ? Pal.c-sliders : Pal.muted; }
+        Text { text: root.name; color: Pal.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 component BitrateSelect inherits Select {
     select-id: 10;
     options: [T.adv-bitrate-default, "320 kbps", "256 kbps", "192 kbps", "128 kbps", "96 kbps"];
@@ -321,7 +337,7 @@ component Side inherits VerticalLayout {
     width: Theme.side-w;
     horizontal-stretch: 0;
     spacing: Theme.gap-card;
-    Rectangle {
+    view := Rectangle {
         vertical-stretch: 1;
         min-height: 0px;
         VScroll {
@@ -332,6 +348,8 @@ component Side inherits VerticalLayout {
             height: parent.height + Theme.gap-card;
             rail: Theme.margin;
             VerticalLayout {
+                // Llena la columna: la tarjeta que se estira tapa el hueco.
+                min-height: view.height + Theme.gap-card;
                 padding-left: Theme.gap-card;
                 padding-top: Theme.gap-card;
                 spacing: Theme.gap-card;
@@ -424,48 +442,67 @@ export component DownloadView inherits HorizontalLayout {
         }
 
         // ---- mas opciones (plegable)
-        Card {
+        Panel {
+          vertical-stretch: 0;
+          VerticalLayout {
+            VerticalLayout {
+            padding: Theme.pad;
             Head {
                 icon: "sliders";
                 title: T.more-opts;
                 note: S.adv-open ? "" : T.adv-hint;
                 LinkBtn { text: ""; icon: S.adv-open ? "minus" : "chevron-down"; tint: Pal.muted; clicked => { S.adv-open = !S.adv-open; } }
             }
-            if S.adv-open && !root.direct && root.is-video: VideoExtra { ids: 41; res <=> S.height-idx; fps <=> S.fps-idx; speed <=> S.speed-idx; }
-            if S.adv-open: HorizontalLayout {
-                spacing: 16px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    preferred-width: 0px;
-                    spacing: 8px;
-                    alignment: start;
-                    Check { text: T.adv-subs; checked <=> S.subs; }
-                    Check { text: T.adv-subs-embed; checked <=> S.subs-embed; }
-                    Check { text: T.adv-norm; checked <=> S.audio-norm; }
-                }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    preferred-width: 0px;
-                    spacing: 8px;
-                    alignment: start;
-                    Check { text: T.adv-embed-thumb; checked <=> S.embed-thumb; }
-                    Check { text: T.adv-embed-meta; checked <=> S.embed-meta; }
+            }
+            Rectangle {
+                height: S.adv-open ? more.preferred-height : 0px;
+                animate height { duration: 220ms; easing: ease-in-out; }
+                clip: true;
+                more := VerticalLayout {
+                    y: 0px;
+                    height: self.preferred-height;
+                    padding-left: Theme.pad;
+                    padding-right: Theme.pad;
+                    padding-bottom: Theme.pad;
+                    spacing: Theme.gap-md;
+                    if !root.direct && root.is-video: VideoExtra { ids: 41; res <=> S.height-idx; fps <=> S.fps-idx; speed <=> S.speed-idx; }
                     HorizontalLayout {
-                        spacing: 10px;
-                        FieldLabel { text: T.adv-cookies; vertical-alignment: center; }
-                        Select {
-                            select-id: 11;
+                        spacing: 16px;
+                        VerticalLayout {
                             horizontal-stretch: 1;
-                            h: Theme.control-h-sm;
-                            options: [T.adv-cookies-none, "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi", T.adv-cookies-file];
-                            current <=> S.cookies-idx;
-                            selected(i) => { S.test-cookies(); }
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            spacing: 8px;
+                            alignment: start;
+                            Check { text: T.adv-subs; checked <=> S.subs; }
+                            Check { text: T.adv-subs-embed; checked <=> S.subs-embed; }
+                            Check { text: T.adv-norm; checked <=> S.audio-norm; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            spacing: 8px;
+                            alignment: start;
+                            Check { text: T.adv-embed-thumb; checked <=> S.embed-thumb; }
+                            Check { text: T.adv-embed-meta; checked <=> S.embed-meta; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                FieldLabel { text: T.adv-cookies; vertical-alignment: center; }
+                                Select {
+                                    select-id: 11;
+                                    horizontal-stretch: 1;
+                                    h: Theme.control-h-sm;
+                                    options: [T.adv-cookies-none, "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi", T.adv-cookies-file];
+                                    current <=> S.cookies-idx;
+                                    selected(i) => { S.test-cookies(); }
+                                }
+                            }
                         }
                     }
                 }
             }
+          }
         }
 
         JobList { }
@@ -530,19 +567,30 @@ export component DownloadView inherits HorizontalLayout {
             }
             // ---- re-encodear
             Card {
+                vertical-stretch: 1;
                 Head {
                     icon: "refresh";
                     title: T.re-title;
                     tint: Pal.c-sliders;
                     Switch { tint: Pal.c-sliders; checked: !root.direct; toggled => { S.direct-idx = root.direct ? 0 : 1; } }
                 }
-                HorizontalLayout {
+                if !root.direct: HorizontalLayout {
                     spacing: 6px;
                     Select { select-id: 1; horizontal-stretch: 1; options: S.preset-opts; current <=> S.preset-idx; selected(i) => { S.apply-preset(); } }
                     Btn { icon-only: true; icon: "list-plus"; clicked => { S.save-preset(); } }
                     if S.preset-idx > 0: Btn { icon-only: true; icon: "x"; clicked => { S.delete-preset(); } }
                 }
                 if root.direct: Text { text: T.re-off; color: Pal.muted; font-size: 12px; wrap: word-wrap; }
+                // Apagado, los presets quedan a un clic (y lo encienden).
+                if root.direct: VerticalLayout {
+                    spacing: 2px;
+                    for p[i] in S.preset-opts: PresetRow {
+                        visible: i > 0;
+                        height: i > 0 ? 34px : 0px;
+                        name: p;
+                        clicked => { S.preset-idx = i; S.apply-preset(); }
+                    }
+                }
                 if !root.direct && root.is-video: VideoCodec { hw-id: 7; with-bitrate: true; bitrate <=> S.abitrate-idx; container <=> S.container-idx; profile <=> S.profile-idx; codec <=> S.codec-idx; hw <=> S.hw-idx; cq <=> S.cq; }
                 if !root.direct && !root.is-video: FG {
                     label: T.field-acodec;
@@ -550,8 +598,8 @@ export component DownloadView inherits HorizontalLayout {
                 }
                 if !root.direct && !root.is-video: FG { label: T.adv-bitrate; BitrateSelect { current <=> S.abitrate-idx; } }
             }
-            FolderCard { path: S.out-dir; note: S.space-hint; low: S.space-low; change => { S.choose-folder(0); } }
         }
+        FolderCard { path: S.out-dir; note: S.space-hint; low: S.space-low; change => { S.choose-folder(0); } }
         if S.is-playlist: Btn { height: 36px; kind: "secondary"; icon: "list-plus"; text: T.btn-playlist; enabled: S.st == 1; clicked => { S.enqueue-playlist(); } }
         GoBtn {
             text: S.busy ? T.btn-enqueue : root.direct ? T.dl-title : T.go-both;
@@ -633,6 +681,7 @@ export component LocalView inherits HorizontalLayout {
         Side {
             vertical-stretch: 1;
             Card {
+                vertical-stretch: 1;
                 Head { icon: "refresh"; title: T.conv-title; tint: Pal.c-sliders; }
                 Seg { options: [T.mode-video, T.mode-audio, "GIF"]; current <=> S.local-mode-idx; }
                 if root.is-video: VideoCodec { hw-id: 14; container <=> S.local-container-idx; profile <=> S.local-profile-idx; codec <=> S.local-codec-idx; hw <=> S.local-hw-idx; cq <=> S.local-cq; }
@@ -647,8 +696,8 @@ export component LocalView inherits HorizontalLayout {
                     FG { label: T.gif-width; Field { centered: true; text <=> S.local-gif-width; input-type: InputType.number; } }
                 }
             }
-            FolderCard { path: S.local-out-dir; change => { S.choose-folder(1); } }
         }
+        FolderCard { path: S.local-out-dir; change => { S.choose-folder(1); } }
         GoBtn {
             text: S.busy ? T.btn-enqueue : root.is-audio ? T.set-local-to-audio : root.is-gif ? T.set-local-to-gif : T.set-local-go;
             enabled: S.st == 1 && S.local-list.length > 0;

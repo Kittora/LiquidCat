@@ -100,6 +100,14 @@ export component Icon inherits Rectangle {
 // Canto de Liquid Glass alrededor de su padre (con la sombra por fuera). La
 // textura se reparte en nueve piezas a su resolucion real: con el nine-slice de
 // Slint los bordes se ampliaban con la escala de la pantalla y salian borrosos.
+// Entra con un fundido corto al crearse.
+export component Appear inherits Rectangle {
+    in property <bool> instant;
+    opacity: 0;
+    animate opacity { duration: root.instant ? 0ms : 170ms; easing: ease-out; }
+    init => { self.opacity = 1; }
+}
+
 export component Glass inherits Rectangle {
     in property <image> source: Pal.glass;
     property <length> m: 14px;
@@ -768,6 +776,7 @@ export component LinkBtn inherits Rectangle {
     horizontal-stretch: 0;
     HorizontalLayout {
         alignment: center;
+        spacing: 6px;
         if root.icon != "": Icon { name: root.icon; size: 16px; tint: ta.has-hover ? Pal.text : root.tint; }
         if root.text != "": Text {
             text: root.text;

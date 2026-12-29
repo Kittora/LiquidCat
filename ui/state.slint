@@ -46,7 +46,12 @@ export global S {
     in-out property <image> logo: @image-url("../assets/theme-icons/catppuccin.png");
     in-out property <int> tab: 0;
     // 0 ninguno, 1 ajustes, 2 creditos, 3 wiki, 4 historial, 5 registro tecnico
+    // 0 ninguno, 1 ajustes/wiki/creditos (segun `page`), 4 historial, 5 registro.
     in-out property <int> modal: 0;
+    in-out property <int> page: 0;
+    in-out property <int> wiki-open: 0;
+    // Las vistas solo entran con fundido al cambiar de pestana, no al abrir.
+    in-out property <bool> settled: false;
 
     // ---- estado de dependencias: 0 verificando, 1 listas, 2 faltan
     in-out property <int> st: 0;

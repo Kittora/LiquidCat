@@ -5,7 +5,7 @@ import "../assets/fonts/Poppins-Bold.ttf";
 import { Pal, Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { S } from "state.slint";
-import { Icon, Panel, Seg } from "widgets.slint";
+import { Appear, Icon, Panel, Seg } from "widgets.slint";
 import { DownloadView, LocalView } from "views.slint";
 import { AllModals } from "modals.slint";
 import { Launcher } from "launcher.slint";
@@ -164,10 +164,12 @@ export component App inherits Window {
     in property <image> glass-bg;
     out property <float> bar-w: bar.w / 1px;
     out property <float> bar-h: (S.launch == 1 ? bar.card-h : bar.bar-h) / 1px;
+    // La tarjeta mas alta: cuanta placa reservar.
+    out property <float> card-h: 352;
     property <length> inset: 11px;
     callback launch-changed();
     callback grown-done();
-    grown-done => { keys.focus(); }
+    grown-done => { S.settled = true; keys.focus(); }
     property <int> launch-state: S.launch;
     changed launch-state => { root.launch-changed(); }
     changed bar-h => { if (!root.grown) { root.launch-changed(); } }
@@ -295,9 +297,9 @@ export component App inherits Window {
                     width: self.preferred-width;
                     spacing: 6px;
                     StatusPill { y: (parent.height - self.height) / 2; }
-                    HeaderBtn { y: (parent.height - self.height) / 2; icon-only: true; icon: "book"; clicked => { S.modal = 3; } }
-                    HeaderBtn { y: (parent.height - self.height) / 2; icon-only: true; icon: "info"; clicked => { S.modal = 2; } }
-                    HeaderBtn { y: (parent.height - self.height) / 2; icon-only: true; icon: "settings"; clicked => { S.modal = 1; S.settings-opened(); } }
+                    HeaderBtn { y: (parent.height - self.height) / 2; icon-only: true; icon: "book"; clicked => { S.page = 4; S.modal = 1; } }
+                    HeaderBtn { y: (parent.height - self.height) / 2; icon-only: true; icon: "info"; clicked => { S.page = 5; S.modal = 1; } }
+                    HeaderBtn { y: (parent.height - self.height) / 2; icon-only: true; icon: "settings"; clicked => { if (S.page > 3) { S.page = 0; } S.modal = 1; S.settings-opened(); } }
                     Rectangle { width: 4px; }
                     WinButton { y: (parent.height - self.height) / 2; icon: "minus"; clicked => { S.win-minimize(); } }
                     WinButton { y: (parent.height - self.height) / 2; icon: S.maximized ? "restore" : "maximize"; clicked => { S.win-maximize(); } }
@@ -305,13 +307,28 @@ export component App inherits Window {
                 }
             }
             // ---- cuerpo: mismo margen a izquierda, derecha y abajo
-            HorizontalLayout {
+            Rectangle {
                 vertical-stretch: 1;
-                padding-left: Theme.margin;
-                padding-right: Theme.margin;
-                padding-bottom: Theme.margin;
-                if S.tab == 0: DownloadView { }
-                if S.tab == 1: LocalView { }
+                min-width: 0px;
+                min-height: 0px;
+                // Sueltas y no en un layout: Slint creaba la vista nueva
+                // mientras media la ventana, se llamaba a si mismo y se cerraba.
+                if S.tab == 0: Appear {
+                    instant: !S.settled;
+                    x: Theme.margin;
+                    y: 0px;
+                    width: parent.width - 2 * Theme.margin;
+                    height: parent.height - Theme.margin;
+                    DownloadView { width: 100%; height: 100%; }
+                }
+                if S.tab == 1: Appear {
+                    instant: !S.settled;
+                    x: Theme.margin;
+                    y: 0px;
+                    width: parent.width - 2 * Theme.margin;
+                    height: parent.height - Theme.margin;
+                    LocalView { width: 100%; height: 100%; }
+                }
             }
         }
 
